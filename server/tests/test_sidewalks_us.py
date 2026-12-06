@@ -1,0 +1,99 @@
+"""US sidewalks: a standalone footway=sidewalk way beside a `sidewalk=separate` carriageway is drawn at its own
+geometry and restores the carriageway's junction corners/crosswalks (sidewalk_diagnosis §5/§6; the Naperville
+"Sidewalks missing" report). The European path (europewalks.mapped_walks, BNE_EU_ROAD_DETAILS) is untouched."""
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import geodesy  # noqa: E402
+import roads  # noqa: E402
+import test_roads  # noqa: E402
+
+LAT, LON = test_roads.LAT, test_roads.LON
+
+
+def town(lat, lon):
+    return np.ones(np.shape(lat), bool)
+
+
+class SidewalksUsTest(unittest.TestCase):
+    def build(self, feats):
+        walks, park, carriageways = [], [], []
+        roads.build_tile(geodesy.EnuFrame(LAT, LON), 0, 0, [feats], test_roads.flat, urban_fn=town,
+                         walks=walks, park=park, roads_out=carriageways, left_hand=True)
+        return walks, carriageways
+
+    @staticmethod
+    def spec_of(carriageways, fid):
+        return next(sp for f, sp, _p, _l in carriageways if f == fid)
+
+    def test_us_mapped_footway_associates_and_emits_mapped_geometry(self):
+        feats = test_roads.features([[(20, 100), (175, 100)], [(20, 103), (175, 103)]],
+                                    ["residential", "footway"], surfaces=[(1, "concrete")],
+                                    widths=[(0, 6.), (1, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "sidewalk"])
+        walks, carriageways = self.build(feats)
+        spec = self.spec_of(carriageways, "id000")
+        self.assertTrue(roads.has_sidewalks(spec), "the carriageway gets the mapped sidewalk's side")
+        self.assertEqual(roads.walk_sides(spec), (1,))
+        road = next(pts for f, _sp, pts, _l in carriageways if f == "id000")
+        beside = [w for w in walks if w.get("mapped") and w.get("fid") == "id001"]
+        self.assertTrue(beside, "the mapped footway line is drawn")
+        for w in beside:
+            self.assertAlmostEqual(float(w["w"]), 1.5)
+            self.assertEqual(w["surface"], "concrete")
+            gap = float(np.median(w["pts"][:, 1])) - float(np.median(road[:, 1]))
+            self.assertAlmostEqual(gap, 3.0, delta=0.2, msg="on the mapped line, not a centreline offset")
+
+    def test_us_mapped_footway_dedupes(self):
+        feats = test_roads.features([[(20, 100), (175, 100)], [(20, 103), (175, 103)]],
+                                    ["residential", "footway"], surfaces=[(1, "concrete")], widths=[(1, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "sidewalk"])
+        walks, _c = self.build(feats)
+        side = [w for w in walks if w.get("side") == 1 and not w.get("median") and "pts" in w]
+        self.assertEqual(len(side), 1, "the mapped line replaces the inferred centreline walk")
+        self.assertTrue(side[0].get("mapped"))
+
+    def test_us_mapped_footway_far_is_standalone(self):
+        feats = test_roads.features([[(20, 100), (175, 100)], [(20, 130), (175, 130)]],
+                                    ["residential", "footway"], surfaces=[(1, "concrete")], widths=[(1, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "sidewalk"])
+        walks, carriageways = self.build(feats)
+        self.assertFalse(roads.has_sidewalks(self.spec_of(carriageways, "id000")),
+                         "beyond ASSOC_M: no curb is forced on the carriageway")
+        self.assertTrue([w for w in walks if w.get("mapped")], "the far footway is still drawn standalone")
+
+    def test_us_mapped_footway_ambiguous_not_attached(self):
+        feats = test_roads.features([[(20, 100), (175, 100)], [(20, 106), (175, 106)], [(20, 103), (175, 103)]],
+                                    ["residential", "residential", "footway"],
+                                    surfaces=[(2, "concrete")], widths=[(2, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", "separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "", "sidewalk"])
+        walks, carriageways = self.build(feats)
+        for fid in ("id000", "id001"):
+            self.assertFalse(roads.has_sidewalks(self.spec_of(carriageways, fid)),
+                             "two unnamed parallel roads within ASSOC_M: ambiguous, neither attached")
+        self.assertTrue([w for w in walks if w.get("mapped")], "the ambiguous footway is still drawn standalone")
+
+    def test_us_sidewalk_restores_junction_crosswalks(self):
+        feats = test_roads.features([[(0, 100), (100, 100), (200, 100)], [(20, 103), (175, 103)],
+                                     [(100, 60), (100, 100), (100, 140)]],
+                                    ["residential", "footway", "residential"],
+                                    surfaces=[(1, "concrete")], widths=[(1, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", "", ""])
+        feats.attrs["osm_footway"] = np.array(["", "sidewalk", ""])
+        walks, carriageways = self.build(feats)
+        self.assertTrue(roads.has_sidewalks(self.spec_of(carriageways, "id000")))
+        self.assertTrue(any("corner" in w for w in walks),
+                        "the attached sidewalk restores the junction's corners/crosswalks")
+
+
+if __name__ == "__main__":
+    unittest.main()

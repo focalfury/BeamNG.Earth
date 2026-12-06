@@ -254,8 +254,9 @@ def plan(spec, country, lon, lat, name, sidewalk, mapped_width, frontage, infer)
     return finish_width(spec._replace(street=street), width)
 
 
-def mapped_walk(feats, i):
-    """Profile of a sidewalk mapped as its own line."""
+def mapped_walk(feats, i, require_country=True):
+    """Profile of a sidewalk mapped as its own line. require_country: the European gate (country_for, off in the
+    Americas); a caller drawing these anywhere (roads.attach_mapped_footways) passes False."""
     import mapgeom
     import roads
 
@@ -271,7 +272,7 @@ def mapped_walk(feats, i):
         return None
     a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
     b = feats.coord_off[feats.ring_off[feats.part_off[i + 1]]]
-    if b <= a or country_for(*feats.lonlat[(a + b) // 2]) is None:
+    if b <= a or (require_country and country_for(*feats.lonlat[(a + b) // 2]) is None):
         return None
     width = roads._osm(feats, "width", i, .55, 12.)
     if width is None:
@@ -300,6 +301,35 @@ def mapped_walks(frame, cells, near):
             if fid in result:
                 continue
             walk = mapped_walk(feats, i)
+            if walk is None:
+                continue
+            for ring in roads.ground_parts(feats, i):
+                e, n = mapgeom.enu_xy(feats, frame, ring)
+                points = np.c_[e, n, np.zeros(len(e))]
+                for line in roads.clip_polyline(points, *near):
+                    result.setdefault(fid, []).append((line, walk))
+    return [(fid, line, walk) for fid, paths in result.items() for line, walk in paths]
+
+
+def sidewalk_lines(frame, cells, near):
+    """Mapped footway=sidewalk lines of the road layer for any country (roads.attach_mapped_footways): the same
+    source and clip as mapped_walks, without the European country_for gate."""
+    import mapgeom
+    import roads
+
+    result = {}
+    for feats in cells:
+        if feats is None or not len(feats):
+            continue
+        boxes = feats.boxes(frame)
+        x0, y0, x1, y1 = near
+        eligible = np.flatnonzero((boxes[:, 2] >= x0) & (boxes[:, 0] <= x1)
+                                  & (boxes[:, 3] >= y0) & (boxes[:, 1] <= y1))
+        for i in eligible:
+            fid = str(feats.ids[i])
+            if fid in result:
+                continue
+            walk = mapped_walk(feats, i, require_country=False)
             if walk is None:
                 continue
             for ring in roads.ground_parts(feats, i):

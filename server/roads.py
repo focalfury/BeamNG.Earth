@@ -3413,6 +3413,16 @@ def _specs_from(data, n):
 SIDEWALK_TAG = {"both": (1, -1), "left": (1,), "right": (-1,), "no": (), "none": (), "separate": ()}
 
 
+# Mapped footway=sidewalk association (roads.attach_mapped_footways; sidewalk_diagnosis §2.2). A mapped footway
+# within ASSOC_M of a carriageway, parallel to it within ASSOC_PARALLEL_DEG and at least ASSOC_MARGIN times closer
+# than the next distinct carriageway takes that carriageway's sidewalk side (has_sidewalks and junction corners
+# return); too far, not parallel or ambiguous: drawn standalone with no curb.
+ASSOC_M = 20.0
+ASSOC_PARALLEL_DEG = 30.0
+ASSOC_MARGIN = 1.5
+JUNCTION_CLEAR_M = 8.0
+
+
 
 
 UNBUILT_SHARE = 0.5     # a feature Overture flags is_under_construction over this share of its length is not built
@@ -6651,7 +6661,7 @@ def section_lines(ex, feats, i, spec, pts, frame, lon, left_hand, country, ws):
 
 
 def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shift=None, defer_dashes=False, phase=0.,
-           lane_growth=None):
+           lane_growth=None, skip_sides=()):
     """The sidewalk / gutter / marking polylines of one road: [(look dict with m / tl / p, width, pts)].
     pts: its centreline (k, 3) in the anchor frame (a whole ground part: its broken lines' dashes start their cycle at
     its start, so they meet across tiles); lon: its longitude; country: ISO code (markings.style: the country's line
@@ -6673,6 +6683,8 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     if street is not None or has_sidewalks(spec):
         layouts = street.walks() if street is not None else ((side, None) for side in walk_sides(spec, left_hand))
         for side, footway in layouts:
+            if side in skip_sides:              # (a mapped footway's own geometry replaces this side's run, §2.5)
+                continue
             width = footway.width if footway is not None else spec.walk
             setback = footway.setback if footway is not None else 0.
             look = {**SIDEWALK, "side": side}
@@ -15278,6 +15290,79 @@ def _cornered(jcuts, roads):
     return out
 
 
+def _angle_deg(a, b):
+    """Angle between two 2-D vectors, degrees in [0, 180]. Pure."""
+    na, nb = float(np.hypot(*a)), float(np.hypot(*b))
+    if na < 1e-9 or nb < 1e-9:
+        return 180.0
+    c = float(np.clip((a[0] * b[0] + a[1] * b[1]) / (na * nb), -1.0, 1.0))
+    return math.degrees(math.acos(c))
+
+
+def _footway_fit(line, road):
+    """How a mapped footway line (k >= 2, m) lies against one carriageway (j >= 2, m): (median perpendicular
+    distance, the footway's nearest point, its foot on the road, the road's unit tangent there) or None. Pure."""
+    P = np.asarray(line, np.float64)[:, :2]
+    L = np.asarray(road, np.float64)[:, :2]
+    if len(P) < 2 or len(L) < 2:
+        return None
+    A, B = L[:-1], L[1:]
+    AB = B - A
+    L2 = np.maximum((AB ** 2).sum(1), 1e-12)
+    t = np.clip(((P[:, None, :] - A[None]) * AB[None]).sum(2) / L2[None], 0.0, 1.0)
+    Q = A[None] + t[..., None] * AB[None]
+    d = np.hypot(P[:, None, 0] - Q[..., 0], P[:, None, 1] - Q[..., 1])
+    j = np.argmin(d, axis=1)
+    ds = d[np.arange(len(P)), j]
+    k = int(np.argmin(ds))
+    tangent = AB[j[k]] / math.sqrt(float(L2[j[k]]))
+    return float(np.median(ds)), P[k], Q[k, j[k]], tangent
+
+
+def attach_mapped_footways(roads, frame, cells, near, seen, left_hand):
+    """Associate mapped footway=sidewalk lines with the carriageways beside them, for any country
+    (sidewalk_diagnosis §2.2; the European path, europewalks.mapped_walks, keeps its own layout). Each footway
+    that lies within ASSOC_M of a carriageway, parallel to it within ASSOC_PARALLEL_DEG and at least
+    ASSOC_MARGIN times closer than the next distinct carriageway sets that carriageway's sidewalk side (so
+    has_sidewalks and junction corners return); one too far, not parallel or ambiguous is left standalone. `roads`
+    is updated in place. Returns (mapped, attached): mapped [(fid, line, Walk)] to draw at their own geometry,
+    attached {road fid: set(sides)} whose inferred centreline walk is suppressed."""
+    import europewalks
+
+    mapped, attached = [], {}
+    lines = europewalks.sidewalk_lines(frame, cells, near)
+    if not lines or not roads:
+        return mapped, attached
+    lanes = [(fid, spec, np.asarray(pts, np.float64)) for fid, spec, pts, _ in roads]
+    for fid, line, walk in lines:
+        fits = []
+        for rfid, _spec, pts in lanes:
+            fit = _footway_fit(line, pts)
+            if fit is not None:
+                fits.append((fit[0], rfid, fit[1], fit[2], fit[3]))
+        fits.sort(key=lambda f: f[0])
+        if not fits or fits[0][0] > ASSOC_M or (len(fits) > 1 and fits[1][0] < ASSOC_MARGIN * fits[0][0]):
+            mapped.append((fid, line, walk))                   # too far / ambiguous: no curb
+            continue
+        _gap, rfid, point, foot, tangent = fits[0]
+        line2 = np.asarray(line, np.float64)
+        head = line2[-1, :2] - line2[0, :2]
+        if _angle_deg(head, tangent) > ASSOC_PARALLEL_DEG:
+            mapped.append((fid, line, walk))                   # not parallel: no attach
+            continue
+        rel = point - foot
+        side = 1 if float(tangent[0] * rel[1] - tangent[1] * rel[0]) >= 0.0 else -1
+        index = next(i for i, row in enumerate(roads) if row[0] == rfid)
+        spec = roads[index][1]
+        sides = tuple(spec.sides or ())
+        if side not in sides:
+            sides = sides + (side,)
+        roads[index] = (roads[index][0], spec._replace(sides=sides), roads[index][2], roads[index][3])
+        attached.setdefault(rfid, set()).add(side)
+        mapped.append((fid, line, walk))
+    return mapped, attached
+
+
 def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=None, widths=None, props=None,
                lines=None, wires=None, town=None, park=None, left_hand=False, structures=(), mph=True, tunnels=None,
                buried=0.0, lamp_region=None, country=None,
@@ -15404,6 +15489,10 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             clear = [(p[:, :2], sp.width / 2 + style.width / 2) for _, sp, p, _ in roads]
             for run in cut_outside(line, clear + list(walk_cuts), .5, min_piece=1.):
                 mapped_walks.append((fid, run, style))
+    mapped_attached = {}
+    if walks is not None and not european_walks:
+        us_lines, mapped_attached = attach_mapped_footways(roads, frame, cells, near, seen, left_hand)
+        mapped_walks.extend(us_lines)
     chunks = []
     if roads_out is not None:
         roads_out.extend(roads)
@@ -15855,7 +15944,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         import lanesections
         phase = lanesections.phase(*seen[fid][:2]) if fid in seen else 0.
         ex = extras(spec, pts, lon, left_hand, line_country, lane_tags(*seen[fid][:2]) if fid in seen else None, ws,
-                    sh, defer_dashes=True, phase=phase) if fid not in jinternal or fid in whole else []    # inside a junction: none
+                    sh, defer_dashes=True, phase=phase,
+                    skip_sides=mapped_attached.get(fid, ())) if fid not in jinternal or fid in whole else []    # inside a junction: none
         if fid in jinternal:                    # (a through road's piece between two close junctions: its lines only)
             ex = [e for e in ex if e[0].get("kind")]
         if not ex:
