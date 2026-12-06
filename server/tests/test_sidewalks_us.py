@@ -94,6 +94,38 @@ class SidewalksUsTest(unittest.TestCase):
         self.assertTrue(any("corner" in w for w in walks),
                         "the attached sidewalk restores the junction's corners/crosswalks")
 
+    def test_us_mapped_footway_name_match_wins(self):
+        """§2.2 rule 4: two equidistant parallel carriageways within ASSOC_M; the footway's exact non-empty name
+        matches exactly one of them, so it is chosen even though the margin rule (rule 5) would call it ambiguous."""
+        feats = test_roads.features([[(20, 100), (175, 100)], [(20, 106), (175, 106)], [(20, 103), (175, 103)]],
+                                    ["residential", "residential", "footway"],
+                                    surfaces=[(2, "concrete")], widths=[(2, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", "separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "", "sidewalk"])
+        feats.attrs["name"] = np.array(["Champion Road", "Other Road", "Champion Road"])
+        walks, carriageways = self.build(feats)
+        self.assertTrue(roads.has_sidewalks(self.spec_of(carriageways, "id000")),
+                        "the footway attaches to the carriageway of the same name")
+        self.assertFalse(roads.has_sidewalks(self.spec_of(carriageways, "id001")),
+                         "the other equidistant carriageway is not touched")
+        self.assertTrue([w for w in walks if w.get("mapped") and w.get("fid") == "id002"])
+
+    def test_us_mapped_footway_junction_clearance_ambiguous(self):
+        """§2.2 rule 6: a footway whose nearest sample lies within JUNCTION_CLEAR_M of a >= 3-arm node is
+        treated as AMBIGUOUS — drawn standalone, with no carriageway attached — even though the margin rule
+        (rule 5) alone would attach it to the nearer road."""
+        feats = test_roads.features([[(0, 100), (100, 100), (200, 100)], [(100, 100), (100, 200)],
+                                     [(100, 103), (140, 104)]],
+                                    ["residential", "residential", "footway"],
+                                    surfaces=[(2, "concrete")], widths=[(2, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", "separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "", "sidewalk"])
+        walks, carriageways = self.build(feats)
+        self.assertFalse(roads.has_sidewalks(self.spec_of(carriageways, "id000")),
+                         "within JUNCTION_CLEAR_M of the T-junction: ambiguous, the road is not attached")
+        self.assertFalse(roads.has_sidewalks(self.spec_of(carriageways, "id001")))
+        self.assertTrue([w for w in walks if w.get("mapped")], "the footway is still drawn standalone")
+
 
 if __name__ == "__main__":
     unittest.main()
