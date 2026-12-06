@@ -15319,6 +15319,37 @@ def _footway_fit(line, road):
     return float(np.median(ds)), P[k], Q[k, j[k]], tangent
 
 
+def _junction_nodes(roads, tol=0.5):
+    """Coordinates of the >= 3-arm nodes of the carriageway graph (sidewalk_diagnosis §2.2 rule 6): centreline
+    vertices within tol m joined into nodes (as junctions.NODE_TOL / _EndJoin), each node's arms the road edges
+    meeting there. A footway whose nearest sample lies within JUNCTION_CLEAR_M of one is ambiguous. Pure."""
+    join = _EndJoin(tol)
+    arms = {}
+    for _fid, _spec, pts, _lon in roads:
+        P = np.asarray(pts, np.float64)
+        if len(P) < 2:
+            continue
+        prev = join(P[0, :2])
+        for k in range(1, len(P)):
+            cur = join(P[k, :2])
+            if cur != prev:
+                arms[cur] = arms.get(cur, 0) + 1
+                arms[prev] = arms.get(prev, 0) + 1
+            prev = cur
+    rep = {}
+    for nd, p in zip(join.node, join.pts):
+        rep.setdefault(nd, p)
+    return [(float(rep[nd][0]), float(rep[nd][1])) for nd, a in arms.items() if a >= 3]
+
+
+def _near_junction(point, nodes):
+    """Whether the footway point is within JUNCTION_CLEAR_M of any >= 3-arm node. Pure."""
+    if not nodes:
+        return False
+    P = np.asarray(nodes, np.float64)
+    return bool((np.hypot(P[:, 0] - point[0], P[:, 1] - point[1]) <= JUNCTION_CLEAR_M).any())
+
+
 def attach_mapped_footways(roads, frame, cells, near, seen, left_hand):
     """Associate mapped footway=sidewalk lines with the carriageways beside them, for any country
     (sidewalk_diagnosis §2.2; the European path, europewalks.mapped_walks, keeps its own layout). Each footway
@@ -15334,17 +15365,37 @@ def attach_mapped_footways(roads, frame, cells, near, seen, left_hand):
     if not lines or not roads:
         return mapped, attached
     lanes = [(fid, spec, np.asarray(pts, np.float64)) for fid, spec, pts, _ in roads]
-    for fid, line, walk in lines:
-        fits = []
+
+    def road_name(rfid):
+        got = (seen or {}).get(rfid)
+        if not got:
+            return ""
+        f, i, _sp = got
+        names = f.attrs.get("name")
+        return str(names[i]) if names is not None else ""
+
+    junction_nodes = _junction_nodes(roads)
+    for fid, line, walk, name in lines:
+        best = {}                                              # one fit per distinct carriageway (its best part)
         for rfid, _spec, pts in lanes:
             fit = _footway_fit(line, pts)
-            if fit is not None:
-                fits.append((fit[0], rfid, fit[1], fit[2], fit[3]))
-        fits.sort(key=lambda f: f[0])
-        if not fits or fits[0][0] > ASSOC_M or (len(fits) > 1 and fits[1][0] < ASSOC_MARGIN * fits[0][0]):
-            mapped.append((fid, line, walk))                   # too far / ambiguous: no curb
+            if fit is not None and (rfid not in best or fit[0] < best[rfid][0]):
+                best[rfid] = (fit[0], rfid, fit[1], fit[2], fit[3])
+        fits = sorted(best.values(), key=lambda f: f[0])
+        chosen, by_name = None, False
+        if name:                                               # §2.2 rule 4: an exact non-empty name match decides
+            named = [f for f in fits if f[0] <= ASSOC_M and road_name(f[1]) == name]
+            if len(named) == 1:
+                chosen, by_name = named[0], True
+        if chosen is None:
+            if not fits or fits[0][0] > ASSOC_M or (len(fits) > 1 and fits[1][0] < ASSOC_MARGIN * fits[0][0]):
+                mapped.append((fid, line, walk))               # too far / ambiguous: no curb
+                continue
+            chosen = fits[0]
+        _gap, rfid, point, foot, tangent = chosen
+        if not by_name and _near_junction(point, junction_nodes):
+            mapped.append((fid, line, walk))                   # §2.2 rule 6: at a >= 3-arm node: ambiguous
             continue
-        _gap, rfid, point, foot, tangent = fits[0]
         line2 = np.asarray(line, np.float64)
         head = line2[-1, :2] - line2[0, :2]
         if _angle_deg(head, tangent) > ASSOC_PARALLEL_DEG:

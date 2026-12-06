@@ -313,7 +313,8 @@ def mapped_walks(frame, cells, near):
 
 def sidewalk_lines(frame, cells, near):
     """Mapped footway=sidewalk lines of the road layer for any country (roads.attach_mapped_footways): the same
-    source and clip as mapped_walks, without the European country_for gate."""
+    source and clip as mapped_walks, without the European country_for gate. Each result carries the footway's own
+    `name` (empty when unmapped), which attaches a footway to the road of the same name (§2.2 rule 4)."""
     import mapgeom
     import roads
 
@@ -332,9 +333,11 @@ def sidewalk_lines(frame, cells, near):
             walk = mapped_walk(feats, i, require_country=False)
             if walk is None:
                 continue
+            names = feats.attrs.get("name")
+            name = str(names[i]) if names is not None else ""
             for ring in roads.ground_parts(feats, i):
                 e, n = mapgeom.enu_xy(feats, frame, ring)
                 points = np.c_[e, n, np.zeros(len(e))]
                 for line in roads.clip_polyline(points, *near):
-                    result.setdefault(fid, []).append((line, walk))
-    return [(fid, line, walk) for fid, paths in result.items() for line, walk in paths]
+                    result.setdefault(fid, []).append((line, walk, name))
+    return [(fid, line, walk, name) for fid, paths in result.items() for line, walk, name in paths]
