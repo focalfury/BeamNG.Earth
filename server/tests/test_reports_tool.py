@@ -1,6 +1,7 @@
 """tools/reports.py offline: listing old (note / bench) and new reports, the GitHub issue URL and its
-truncation, the fallback issue.md for old reports, and that `issue` builds the URL from issue.md
-without opening anything (do_edit / browse off)."""
+truncation, the fallback issue.md for old reports, that `issue` builds the URL from issue.md
+without opening anything (do_edit / browse off), and the repository the issue command targets
+(--repo / BNGE_REPO, default and malformed values)."""
 import json
 import os
 import sys
@@ -77,6 +78,45 @@ class ReportsTool(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(reps[1]["_dir"], "issue.md")))
         md = reports.fallback_issue(reps[0])
         self.assertIn("openstreetmap.org/?mlat=39.280000&mlon=-76.590000", md)
+
+    def test_repo_default_env_and_option(self):
+        saved = os.environ.pop("BNGE_REPO", None)
+        try:
+            self.assertEqual(reports.find_repo(), "TecnaGamer/BeamNG.Earth")       # default
+            self.assertEqual(reports.find_repo(), reports.REPO)
+            os.environ["BNGE_REPO"] = "focalfury/BeamNG.Earth"                     # env var
+            self.assertEqual(reports.find_repo(), "focalfury/BeamNG.Earth")
+            self.assertEqual(reports.find_repo("someone/else"), "someone/else")    # --repo wins
+        finally:
+            os.environ.pop("BNGE_REPO", None)
+            if saved is not None:
+                os.environ["BNGE_REPO"] = saved
+
+    def test_repo_rejects_malformed(self):
+        for bad in ("BeamNG.Earth", "", "focalfury/", "/BeamNG.Earth", "a/b/c", "focal fury/repo", "owner/re po"):
+            with self.assertRaises(SystemExit):
+                reports.find_repo(bad)
+
+    def test_issue_targets_another_repo(self):
+        reps = reports.load(self.root)
+        url = reports.issue(reps[2], do_edit=False, browse=False, repo="focalfury/BeamNG.Earth")
+        self.assertTrue(url.startswith("https://github.com/focalfury/BeamNG.Earth/issues/new?"))
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        self.assertEqual(q["title"], ["[Map issue] Bridge gone"])
+
+    def test_main_repo_option(self):
+        seen = {}
+        orig = reports.issue
+        reports.issue = lambda d, **kw: seen.update(kw) or "url"
+        try:
+            reports.main(["issue", "--repo", "focalfury/BeamNG.Earth", "--root", self.root])
+        finally:
+            reports.issue = orig
+        self.assertEqual(seen.get("repo"), "focalfury/BeamNG.Earth")
+
+    def test_main_repo_option_rejected(self):
+        with self.assertRaises(SystemExit):
+            reports.main(["issue", "--repo", "not-a-repo", "--root", self.root])
 
 
 if __name__ == "__main__":

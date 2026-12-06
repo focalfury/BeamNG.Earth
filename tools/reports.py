@@ -10,10 +10,12 @@ hardware.json and issue.md (a ready-to-post GitHub issue).
                                         issue.md in your editor, then the new-issue page with the edited
                                         text, and the report folder (drag screenshot.jpg into the issue)
 
-  --root DIR    the reports folder (default: found from the BeamNG.drive user folder; or set BNGE_REPORTS)
+  --root DIR         the reports folder (default: found from the BeamNG.drive user folder; or set BNGE_REPORTS)
+  --repo OWNER/NAME  the repository the issue command files on (default: TecnaGamer/BeamNG.Earth; or set BNGE_REPO)
 """
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -23,6 +25,7 @@ import webbrowser
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
 REPO = "TecnaGamer/BeamNG.Earth"
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")     # strictly OWNER/NAME
 URL_MAX = 7000          # characters of the whole new-issue URL (GitHub refuses ~8 KB)
 TRUNCATED = "\n\n_(Truncated: paste the rest from issue.md in the report folder.)_"
 
@@ -72,6 +75,17 @@ def find_root(arg=None):
             if os.path.isdir(p):
                 return p
     return os.path.expanduser("~/.local/share/BeamNG/BeamNG.drive/current/beamngearth/reports")
+
+
+def find_repo(arg=None):
+    """The OWNER/NAME the issue command files on: --repo, else BNGE_REPO, else the upstream repo.
+    A value that is not strictly OWNER/NAME is refused."""
+    repo = arg
+    if repo is None:
+        repo = os.environ.get("BNGE_REPO") or REPO
+    if not REPO_RE.match(repo):
+        sys.exit(f"--repo / BNGE_REPO must be OWNER/NAME, not {repo!r}")
+    return repo
 
 
 def load(root):
@@ -202,7 +216,7 @@ def edit(path):
         pass
 
 
-def issue(d, do_edit=True, browse=True):
+def issue(d, do_edit=True, browse=True, repo=REPO):
     path = os.path.join(d["_dir"], "issue.md")
     if not os.path.exists(path):
         with open(path, "w", encoding="utf-8") as f:
@@ -212,7 +226,7 @@ def issue(d, do_edit=True, browse=True):
         edit(path)
     with open(path, encoding="utf-8") as f:
         title, body = split_issue(f.read())
-    url, cut = issue_url(title, body, kind_of(d)[1])
+    url, cut = issue_url(title, body, kind_of(d)[1], repo=repo)
     if cut:
         print("The issue text is long: the page gets the start of it; paste the rest from issue.md.")
     shot = os.path.join(d["_dir"], "screenshot.jpg")
@@ -229,6 +243,13 @@ def main(argv):
     if "--root" in argv:
         i = argv.index("--root")
         root = argv[i + 1]
+        argv = argv[:i] + argv[i + 2:]
+    repo = None
+    if "--repo" in argv:
+        i = argv.index("--repo")
+        if i + 1 >= len(argv):
+            sys.exit("--repo needs OWNER/NAME")
+        repo = argv[i + 1]
         argv = argv[:i] + argv[i + 2:]
     root = find_root(root)
     reps = load(root)
@@ -254,7 +275,7 @@ def main(argv):
             if d.get("time", "") >= argv[1]:
                 print(line(i, d))
     elif cmd == "issue":
-        issue(pick(1))
+        issue(pick(1), repo=find_repo(repo))
     else:
         print(__doc__)
         sys.exit(2)
