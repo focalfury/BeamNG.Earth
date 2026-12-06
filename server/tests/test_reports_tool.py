@@ -97,6 +97,23 @@ class ReportsTool(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 reports.find_repo(bad)
 
+    def test_repo_rejects_trailing_newline(self):
+        # `$` in a non-fullmatch also matches before a final newline, so without an end-of-string
+        # anchor find_repo("owner/repo\n") was accepted; the strict OWNER/NAME shape must reject it.
+        with self.assertRaises(SystemExit):
+            reports.find_repo("owner/repo\n")
+        with self.assertRaises(SystemExit):
+            reports.main(["issue", "--repo", "owner/repo\n", "--root", self.root])
+        saved = os.environ.pop("BNGE_REPO", None)
+        try:
+            os.environ["BNGE_REPO"] = "owner/repo\n"
+            with self.assertRaises(SystemExit):
+                reports.find_repo()
+        finally:
+            os.environ.pop("BNGE_REPO", None)
+            if saved is not None:
+                os.environ["BNGE_REPO"] = saved
+
     def test_issue_targets_another_repo(self):
         reps = reports.load(self.root)
         url = reports.issue(reps[2], do_edit=False, browse=False, repo="focalfury/BeamNG.Earth")

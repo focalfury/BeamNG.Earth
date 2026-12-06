@@ -25,7 +25,7 @@ import webbrowser
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
 REPO = "TecnaGamer/BeamNG.Earth"
-REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")     # strictly OWNER/NAME
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")    # strictly OWNER/NAME (no trailing newline)
 URL_MAX = 7000          # characters of the whole new-issue URL (GitHub refuses ~8 KB)
 TRUNCATED = "\n\n_(Truncated: paste the rest from issue.md in the report folder.)_"
 
