@@ -126,6 +126,41 @@ class SidewalksUsTest(unittest.TestCase):
         self.assertFalse(roads.has_sidewalks(self.spec_of(carriageways, "id001")))
         self.assertTrue([w for w in walks if w.get("mapped")], "the footway is still drawn standalone")
 
+    def test_us_named_footway_junction_clearance_ambiguous(self):
+        """§2.2 rule 6 applies to a uniquely name-matched footway too (review fix 1): even though the footway's
+        name matches id000 exactly, its nearest sample lies within JUNCTION_CLEAR_M of the >= 3-arm node, so it
+        is AMBIGUOUS — drawn standalone with neither carriageway attached."""
+        feats = test_roads.features([[(0, 100), (100, 100), (200, 100)], [(100, 100), (100, 200)],
+                                     [(100, 103), (140, 104)]],
+                                    ["residential", "residential", "footway"],
+                                    surfaces=[(2, "concrete")], widths=[(2, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", "separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "", "sidewalk"])
+        feats.attrs["name"] = np.array(["Champion Road", "Other Road", "Champion Road"])
+        walks, carriageways = self.build(feats)
+        self.assertFalse(roads.has_sidewalks(self.spec_of(carriageways, "id000")),
+                         "a name match inside JUNCTION_CLEAR_M is still ambiguous")
+        self.assertFalse(roads.has_sidewalks(self.spec_of(carriageways, "id001")))
+        self.assertTrue([w for w in walks if w.get("mapped")], "the footway is still drawn standalone")
+
+    def test_us_nonparallel_name_match_falls_back(self):
+        """§2.2 rules 2/4 (review fix 2): the footway's name matches id000, but id000 is not parallel to the
+        footway, so the name match is rejected and the footway falls back to the best eligible fit — the nearer,
+        parallel id001 — instead of being left standalone."""
+        feats = test_roads.features([[(105, 118), (105, 130)], [(100, 100), (110, 100)],
+                                     [(100, 103), (110, 103)]],
+                                    ["residential", "residential", "footway"],
+                                    surfaces=[(2, "concrete")], widths=[(2, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", "separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "", "sidewalk"])
+        feats.attrs["name"] = np.array(["Champion Road", "Other Road", "Champion Road"])
+        walks, carriageways = self.build(feats)
+        self.assertTrue(roads.has_sidewalks(self.spec_of(carriageways, "id001")),
+                        "the non-parallel name match is rejected; the parallel fit id001 attaches")
+        self.assertFalse(roads.has_sidewalks(self.spec_of(carriageways, "id000")),
+                         "the non-parallel same-named road is not attached")
+        self.assertTrue([w for w in walks if w.get("mapped") and w.get("fid") == "id002"])
+
 
 if __name__ == "__main__":
     unittest.main()

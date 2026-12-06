@@ -15382,22 +15382,23 @@ def attach_mapped_footways(roads, frame, cells, near, seen, left_hand):
             if fit is not None and (rfid not in best or fit[0] < best[rfid][0]):
                 best[rfid] = (fit[0], rfid, fit[1], fit[2], fit[3])
         fits = sorted(best.values(), key=lambda f: f[0])
-        chosen, by_name = None, False
+        line2 = np.asarray(line, np.float64)
+        head = line2[-1, :2] - line2[0, :2]
+        chosen = None
         if name:                                               # §2.2 rule 4: an exact non-empty name match decides
-            named = [f for f in fits if f[0] <= ASSOC_M and road_name(f[1]) == name]
-            if len(named) == 1:
-                chosen, by_name = named[0], True
+            named = [f for f in fits if f[0] <= ASSOC_M and road_name(f[1]) == name
+                     and _angle_deg(head, f[4]) <= ASSOC_PARALLEL_DEG]     # ...only if parallel (§2.2 rule 2):
+            if len(named) == 1:                                               # a non-parallel name match falls
+                chosen = named[0]                                             # back to the best eligible fit
         if chosen is None:
             if not fits or fits[0][0] > ASSOC_M or (len(fits) > 1 and fits[1][0] < ASSOC_MARGIN * fits[0][0]):
                 mapped.append((fid, line, walk))               # too far / ambiguous: no curb
                 continue
             chosen = fits[0]
         _gap, rfid, point, foot, tangent = chosen
-        if not by_name and _near_junction(point, junction_nodes):
+        if _near_junction(point, junction_nodes):
             mapped.append((fid, line, walk))                   # §2.2 rule 6: at a >= 3-arm node: ambiguous
             continue
-        line2 = np.asarray(line, np.float64)
-        head = line2[-1, :2] - line2[0, :2]
         if _angle_deg(head, tangent) > ASSOC_PARALLEL_DEG:
             mapped.append((fid, line, walk))                   # not parallel: no attach
             continue
