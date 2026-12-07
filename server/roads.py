@@ -15292,11 +15292,18 @@ def _cornered(jcuts, roads):
 
 def _angle_deg(a, b):
     """Angle between two 2-D vectors, degrees in [0, 180]. Pure."""
-    na, nb = float(np.hypot(*a)), float(np.hypot(*b))
+    na, nb = float(dnp.hypot(*a)), float(dnp.hypot(*b))
     if na < 1e-9 or nb < 1e-9:
         return 180.0
     c = float(np.clip((a[0] * b[0] + a[1] * b[1]) / (na * nb), -1.0, 1.0))
-    return math.degrees(math.acos(c))
+    return math.degrees(dmath.acos(c))
+
+
+def _parallel_angle(a, b):
+    """How far two 2-D vectors are from parallel, degrees in [0, 90]: min(angle, 180 - angle). A footway drawn
+    opposite to its road (about 180 deg) is anti-parallel, so it counts as parallel too. Pure."""
+    ang = _angle_deg(a, b)
+    return min(ang, 180.0 - ang)
 
 
 def _footway_fit(line, road):
@@ -15308,10 +15315,10 @@ def _footway_fit(line, road):
         return None
     A, B = L[:-1], L[1:]
     AB = B - A
-    L2 = np.maximum((AB ** 2).sum(1), 1e-12)
+    L2 = np.maximum(dnp.sq(AB).sum(1), 1e-12)
     t = np.clip(((P[:, None, :] - A[None]) * AB[None]).sum(2) / L2[None], 0.0, 1.0)
     Q = A[None] + t[..., None] * AB[None]
-    d = np.hypot(P[:, None, 0] - Q[..., 0], P[:, None, 1] - Q[..., 1])
+    d = dnp.hypot(P[:, None, 0] - Q[..., 0], P[:, None, 1] - Q[..., 1])
     j = np.argmin(d, axis=1)
     ds = d[np.arange(len(P)), j]
     k = int(np.argmin(ds))
@@ -15347,7 +15354,7 @@ def _near_junction(point, nodes):
     if not nodes:
         return False
     P = np.asarray(nodes, np.float64)
-    return bool((np.hypot(P[:, 0] - point[0], P[:, 1] - point[1]) <= JUNCTION_CLEAR_M).any())
+    return bool((dnp.hypot(P[:, 0] - point[0], P[:, 1] - point[1]) <= JUNCTION_CLEAR_M).any())
 
 
 def attach_mapped_footways(roads, frame, cells, near, seen, left_hand):
@@ -15387,7 +15394,7 @@ def attach_mapped_footways(roads, frame, cells, near, seen, left_hand):
         chosen = None
         if name:                                               # §2.2 rule 4: an exact non-empty name match decides
             named = [f for f in fits if f[0] <= ASSOC_M and road_name(f[1]) == name
-                     and _angle_deg(head, f[4]) <= ASSOC_PARALLEL_DEG]     # ...only if parallel (§2.2 rule 2):
+                     and _parallel_angle(head, f[4]) <= ASSOC_PARALLEL_DEG]     # ...only if parallel (§2.2 rule 2):
             if len(named) == 1:                                               # a non-parallel name match falls
                 chosen = named[0]                                             # back to the best eligible fit
         if chosen is None:
@@ -15399,7 +15406,7 @@ def attach_mapped_footways(roads, frame, cells, near, seen, left_hand):
         if _near_junction(point, junction_nodes):
             mapped.append((fid, line, walk))                   # §2.2 rule 6: at a >= 3-arm node: ambiguous
             continue
-        if _angle_deg(head, tangent) > ASSOC_PARALLEL_DEG:
+        if _parallel_angle(head, tangent) > ASSOC_PARALLEL_DEG:
             mapped.append((fid, line, walk))                   # not parallel: no attach
             continue
         rel = point - foot
@@ -15542,9 +15549,15 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             for run in cut_outside(line, clear + list(walk_cuts), .5, min_piece=1.):
                 mapped_walks.append((fid, run, style))
     mapped_attached = {}
-    if walks is not None and not european_walks:
+    # The US path (attach_mapped_footways) is for the Americas (sidewalk_diagnosis §2.2): run it only outside the
+    # supported European territories, whatever BNE_EU_ROAD_DETAILS says, so the European default is unchanged.
+    if walks is not None and not european_walks and europewalks.country_for(frame.lon0, frame.lat0) is None:
         us_lines, mapped_attached = attach_mapped_footways(roads, frame, cells, near, seen, left_hand)
-        mapped_walks.extend(us_lines)
+        for fid, line, style in us_lines:
+            # trim the mapped footway outside every carriageway's clearance (as the European path, above)
+            clear = [(p[:, :2], sp.width / 2 + style.width / 2) for _, sp, p, _ in roads]
+            for run in cut_outside(line, clear + list(walk_cuts), .5, min_piece=1.):
+                mapped_walks.append((fid, run, style))
     chunks = []
     if roads_out is not None:
         roads_out.extend(roads)

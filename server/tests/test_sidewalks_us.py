@@ -1,14 +1,17 @@
 """US sidewalks: a standalone footway=sidewalk way beside a `sidewalk=separate` carriageway is drawn at its own
 geometry and restores the carriageway's junction corners/crosswalks (sidewalk_diagnosis §5/§6; the Naperville
 "Sidewalks missing" report). The European path (europewalks.mapped_walks, BNE_EU_ROAD_DETAILS) is untouched."""
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import europewalks  # noqa: E402
 import geodesy  # noqa: E402
 import roads  # noqa: E402
 import test_roads  # noqa: E402
@@ -34,7 +37,7 @@ class SidewalksUsTest(unittest.TestCase):
     def test_us_mapped_footway_associates_and_emits_mapped_geometry(self):
         feats = test_roads.features([[(20, 100), (175, 100)], [(20, 103), (175, 103)]],
                                     ["residential", "footway"], surfaces=[(1, "concrete")],
-                                    widths=[(0, 6.), (1, 1.5)])
+                                    widths=[(0, 4.), (1, 1.5)])
         feats.attrs["osm_sidewalk"] = np.array(["separate", ""])
         feats.attrs["osm_footway"] = np.array(["", "sidewalk"])
         walks, carriageways = self.build(feats)
@@ -52,7 +55,8 @@ class SidewalksUsTest(unittest.TestCase):
 
     def test_us_mapped_footway_dedupes(self):
         feats = test_roads.features([[(20, 100), (175, 100)], [(20, 103), (175, 103)]],
-                                    ["residential", "footway"], surfaces=[(1, "concrete")], widths=[(1, 1.5)])
+                                    ["residential", "footway"], surfaces=[(1, "concrete")],
+                                    widths=[(0, 4.), (1, 1.5)])
         feats.attrs["osm_sidewalk"] = np.array(["separate", ""])
         feats.attrs["osm_footway"] = np.array(["", "sidewalk"])
         walks, _c = self.build(feats)
@@ -73,7 +77,7 @@ class SidewalksUsTest(unittest.TestCase):
     def test_us_mapped_footway_ambiguous_not_attached(self):
         feats = test_roads.features([[(20, 100), (175, 100)], [(20, 106), (175, 106)], [(20, 103), (175, 103)]],
                                     ["residential", "residential", "footway"],
-                                    surfaces=[(2, "concrete")], widths=[(2, 1.5)])
+                                    surfaces=[(2, "concrete")], widths=[(0, 4.), (1, 4.), (2, 1.5)])
         feats.attrs["osm_sidewalk"] = np.array(["separate", "separate", ""])
         feats.attrs["osm_footway"] = np.array(["", "", "sidewalk"])
         walks, carriageways = self.build(feats)
@@ -86,7 +90,7 @@ class SidewalksUsTest(unittest.TestCase):
         feats = test_roads.features([[(0, 100), (100, 100), (200, 100)], [(20, 103), (175, 103)],
                                      [(100, 60), (100, 100), (100, 140)]],
                                     ["residential", "footway", "residential"],
-                                    surfaces=[(1, "concrete")], widths=[(1, 1.5)])
+                                    surfaces=[(1, "concrete")], widths=[(0, 4.), (1, 1.5), (2, 4.)])
         feats.attrs["osm_sidewalk"] = np.array(["separate", "", ""])
         feats.attrs["osm_footway"] = np.array(["", "sidewalk", ""])
         walks, carriageways = self.build(feats)
@@ -99,7 +103,7 @@ class SidewalksUsTest(unittest.TestCase):
         matches exactly one of them, so it is chosen even though the margin rule (rule 5) would call it ambiguous."""
         feats = test_roads.features([[(20, 100), (175, 100)], [(20, 106), (175, 106)], [(20, 103), (175, 103)]],
                                     ["residential", "residential", "footway"],
-                                    surfaces=[(2, "concrete")], widths=[(2, 1.5)])
+                                    surfaces=[(2, "concrete")], widths=[(0, 4.), (1, 4.), (2, 1.5)])
         feats.attrs["osm_sidewalk"] = np.array(["separate", "separate", ""])
         feats.attrs["osm_footway"] = np.array(["", "", "sidewalk"])
         feats.attrs["name"] = np.array(["Champion Road", "Other Road", "Champion Road"])
@@ -117,7 +121,7 @@ class SidewalksUsTest(unittest.TestCase):
         feats = test_roads.features([[(0, 100), (100, 100), (200, 100)], [(100, 100), (100, 200)],
                                      [(100, 103), (140, 104)]],
                                     ["residential", "residential", "footway"],
-                                    surfaces=[(2, "concrete")], widths=[(2, 1.5)])
+                                    surfaces=[(2, "concrete")], widths=[(0, 4.), (1, 4.), (2, 1.5)])
         feats.attrs["osm_sidewalk"] = np.array(["separate", "separate", ""])
         feats.attrs["osm_footway"] = np.array(["", "", "sidewalk"])
         walks, carriageways = self.build(feats)
@@ -133,7 +137,7 @@ class SidewalksUsTest(unittest.TestCase):
         feats = test_roads.features([[(0, 100), (100, 100), (200, 100)], [(100, 100), (100, 200)],
                                      [(100, 103), (140, 104)]],
                                     ["residential", "residential", "footway"],
-                                    surfaces=[(2, "concrete")], widths=[(2, 1.5)])
+                                    surfaces=[(2, "concrete")], widths=[(0, 4.), (1, 4.), (2, 1.5)])
         feats.attrs["osm_sidewalk"] = np.array(["separate", "separate", ""])
         feats.attrs["osm_footway"] = np.array(["", "", "sidewalk"])
         feats.attrs["name"] = np.array(["Champion Road", "Other Road", "Champion Road"])
@@ -150,7 +154,7 @@ class SidewalksUsTest(unittest.TestCase):
         feats = test_roads.features([[(105, 118), (105, 130)], [(100, 100), (110, 100)],
                                      [(100, 103), (110, 103)]],
                                     ["residential", "residential", "footway"],
-                                    surfaces=[(2, "concrete")], widths=[(2, 1.5)])
+                                    surfaces=[(2, "concrete")], widths=[(0, 4.), (1, 4.), (2, 1.5)])
         feats.attrs["osm_sidewalk"] = np.array(["separate", "separate", ""])
         feats.attrs["osm_footway"] = np.array(["", "", "sidewalk"])
         feats.attrs["name"] = np.array(["Champion Road", "Other Road", "Champion Road"])
@@ -160,6 +164,53 @@ class SidewalksUsTest(unittest.TestCase):
         self.assertFalse(roads.has_sidewalks(self.spec_of(carriageways, "id000")),
                          "the non-parallel same-named road is not attached")
         self.assertTrue([w for w in walks if w.get("mapped") and w.get("fid") == "id002"])
+
+    def test_us_mapped_footway_reversed_still_parallel(self):
+        """Fix 1: a footway drawn opposite to its road (about 180 deg) is anti-parallel, not non-parallel. The
+        basic association case with the footway's points reversed still attaches and draws its mapped line."""
+        feats = test_roads.features([[(20, 100), (175, 100)], [(175, 103), (20, 103)]],
+                                    ["residential", "footway"], surfaces=[(1, "concrete")],
+                                    widths=[(0, 4.), (1, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "sidewalk"])
+        walks, carriageways = self.build(feats)
+        spec = self.spec_of(carriageways, "id000")
+        self.assertTrue(roads.has_sidewalks(spec), "the anti-parallel footway is parallel after all")
+        self.assertEqual(roads.walk_sides(spec), (1,))
+        self.assertTrue([w for w in walks if w.get("mapped") and w.get("fid") == "id001"],
+                        "the reversed footway's mapped line is still drawn")
+
+    def test_us_mapped_footway_entering_a_carriageway_is_trimmed(self):
+        """Fix 2: the lines attach_mapped_footways returns are trimmed outside the carriageways' clearance (as the
+        European path does): a footway crossing a road is not drawn inside the road's width."""
+        feats = test_roads.features([[(0, 100), (180, 100)], [(50, 88), (50, 112)]],
+                                    ["residential", "footway"], surfaces=[(1, "concrete")],
+                                    widths=[(0, 6.), (1, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "sidewalk"])
+        walks, carriageways = self.build(feats)
+        road = next(np.asarray(pts, np.float64) for f, sp, pts, _ in carriageways if f == "id000")
+        half = self.spec_of(carriageways, "id000").width / 2.
+        drawn = [w for w in walks if w.get("mapped") and w.get("fid") == "id001"]
+        self.assertTrue(drawn, "the footway's outside pieces are still drawn")
+        for w in drawn:
+            d = test_roads._seg_dist(np.asarray(w["pts"], np.float64)[:, :2], road[:, :2])
+            self.assertGreaterEqual(float(d.min()), half - 0.05, "no drawn point lies inside the road's width")
+
+    def test_us_path_is_outside_europe_only(self):
+        """Fix 3: the new path runs only where europewalks.country_for is None: a footway at a European location
+        with BNE_EU_ROAD_DETAILS off is not attached, so the European default is unchanged."""
+        feats = test_roads.features([[(20, 100), (175, 100)], [(20, 103), (175, 103)]],
+                                    ["residential", "footway"], surfaces=[(1, "concrete")],
+                                    widths=[(0, 6.), (1, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "sidewalk"])
+        with mock.patch.dict(os.environ, {"BNE_EU_ROAD_DETAILS": "off"}), \
+                mock.patch.object(europewalks, "country_for", lambda lon, lat: "FR"):
+            walks, carriageways = self.build(feats)
+        self.assertFalse(roads.has_sidewalks(self.spec_of(carriageways, "id000")),
+                         "a European tile is left to the European path")
+        self.assertFalse([w for w in walks if w.get("mapped")], "no US mapped footway is drawn in Europe")
 
 
 if __name__ == "__main__":
