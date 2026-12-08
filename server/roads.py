@@ -15363,14 +15363,16 @@ def attach_mapped_footways(roads, frame, cells, near, seen, left_hand):
     that lies within ASSOC_M of a carriageway, parallel to it within ASSOC_PARALLEL_DEG and at least
     ASSOC_MARGIN times closer than the next distinct carriageway sets that carriageway's sidewalk side (so
     has_sidewalks and junction corners return); one too far, not parallel or ambiguous is left standalone. `roads`
-    is updated in place. Returns (mapped, attached): mapped [(fid, line, Walk)] to draw at their own geometry,
-    attached {road fid: set(sides)} whose inferred centreline walk is suppressed."""
+    is updated in place. Returns (mapped, attached, attach_of): mapped [(fid, line, Walk)] to draw at their own
+    geometry, attached {road fid: set(sides)} whose inferred centreline walk is suppressed, attach_of
+    {footway fid: (road fid, side)} the association each attached footway made (so the caller can give the side
+    back to the inferred walk when the footway is trimmed away)."""
     import europewalks
 
-    mapped, attached = [], {}
+    mapped, attached, attach_of = [], {}, {}
     lines = europewalks.sidewalk_lines(frame, cells, near)
     if not lines or not roads:
-        return mapped, attached
+        return mapped, attached, attach_of
     lanes = [(fid, spec, np.asarray(pts, np.float64)) for fid, spec, pts, _ in roads]
 
     def road_name(rfid):
@@ -15418,8 +15420,9 @@ def attach_mapped_footways(roads, frame, cells, near, seen, left_hand):
             sides = sides + (side,)
         roads[index] = (roads[index][0], spec._replace(sides=sides), roads[index][2], roads[index][3])
         attached.setdefault(rfid, set()).add(side)
+        attach_of[fid] = (rfid, side)
         mapped.append((fid, line, walk))
-    return mapped, attached
+    return mapped, attached, attach_of
 
 
 def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=None, widths=None, props=None,
@@ -15552,12 +15555,28 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     # The US path (attach_mapped_footways) is for the Americas (sidewalk_diagnosis §2.2): run it only outside the
     # supported European territories, whatever BNE_EU_ROAD_DETAILS says, so the European default is unchanged.
     if walks is not None and not european_walks and europewalks.country_for(frame.lon0, frame.lat0) is None:
-        us_lines, mapped_attached = attach_mapped_footways(roads, frame, cells, near, seen, left_hand)
+        us_lines, mapped_attached, attach_of = attach_mapped_footways(roads, frame, cells, near, seen, left_hand)
+        kept = set()                            # (footway fids with at least one surviving run outside the clearance)
         for fid, line, style in us_lines:
             # trim the mapped footway outside every carriageway's clearance (as the European path, above)
             clear = [(p[:, :2], sp.width / 2 + style.width / 2) for _, sp, p, _ in roads]
-            for run in cut_outside(line, clear + list(walk_cuts), .5, min_piece=1.):
+            runs = list(cut_outside(line, clear + list(walk_cuts), .5, min_piece=1.))
+            if runs:
+                kept.add(fid)
+            for run in runs:
                 mapped_walks.append((fid, run, style))
+        # A footway mapped inside its carriageway's clearance is attached (its side inferred) and then trimmed
+        # away entirely: that side would lose its inferred centreline walk with nothing drawn in its place. Give
+        # the side back to the inferred walk so it keeps a sidewalk (the trimmed footway's or a generated one).
+        live = {key for ft_fid, key in attach_of.items() if ft_fid in kept}
+        for rfid, side in set(attach_of.values()):
+            if (rfid, side) in live:
+                continue
+            sides = mapped_attached.get(rfid)
+            if sides is not None:
+                sides.discard(side)
+                if not sides:
+                    del mapped_attached[rfid]
     chunks = []
     if roads_out is not None:
         roads_out.extend(roads)

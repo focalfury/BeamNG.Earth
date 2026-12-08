@@ -212,6 +212,24 @@ class SidewalksUsTest(unittest.TestCase):
                          "a European tile is left to the European path")
         self.assertFalse([w for w in walks if w.get("mapped")], "no US mapped footway is drawn in Europe")
 
+    def test_us_mapped_footway_inside_road_clearance_keeps_a_sidewalk(self):
+        """A footway mapped inside its carriageway's clearance is attached (its side is inferred), then the
+        carriageway trim cuts the footway away entirely. That side must still get a sidewalk — from the trimmed
+        footway or a generated one — never nothing."""
+        feats = test_roads.features([[(20, 100), (175, 100)], [(20, 100.5), (175, 100.5)]],
+                                    ["residential", "footway"], surfaces=[(1, "concrete")],
+                                    widths=[(0, 6.), (1, 1.5)])
+        feats.attrs["osm_sidewalk"] = np.array(["separate", ""])
+        feats.attrs["osm_footway"] = np.array(["", "sidewalk"])
+        walks, carriageways = self.build(feats)
+        spec = self.spec_of(carriageways, "id000")
+        self.assertTrue(roads.has_sidewalks(spec), "the footway is still associated with the carriageway")
+        self.assertEqual(roads.walk_sides(spec), (1,))
+        self.assertFalse([w for w in walks if w.get("mapped") and w.get("fid") == "id001"],
+                         "the footway inside the carriageway's clearance is trimmed away")
+        generated = [w for w in walks if w.get("fid") == "id000" and w.get("side") == 1 and not w.get("median")]
+        self.assertTrue(generated, "the side still gets a sidewalk from the generated walk")
+
 
 if __name__ == "__main__":
     unittest.main()
