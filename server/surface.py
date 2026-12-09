@@ -339,9 +339,13 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
                 continue
             if specs[i] is None:
                 m = 4. / square + 2.
-                if (european and c_hi[i] >= -m and c_lo[i] <= w + m
+                # A mapped footway=sidewalk is painted as a paved footpath too, so the flush path lies on
+                # pavement, not grass (§2.6): outside the supported European territories the US path
+                # (roads.attach_mapped_footways) draws these, so paint them here as well.
+                us_walks = not european and europewalks.country_for(lo_c, la_c) is None
+                if (european or us_walks) and (c_hi[i] >= -m and c_lo[i] <= w + m
                         and r_hi[i] >= -m and r_lo[i] <= h + m):
-                    walk = europewalks.mapped_walk(feats, i)
+                    walk = europewalks.mapped_walk(feats, i, require_country=european)
                     if walk is not None:
                         seen.add(fid)
                         for ring in roadsmod.ground_parts(feats, i):

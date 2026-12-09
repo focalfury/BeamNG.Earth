@@ -692,6 +692,14 @@ def clear_overlaps(walks):
     kept = [[] for _ in walks]
     for i in priority:
         walk = walks[i]
+        if walk.get("mapped"):
+            # A mapped footway is a path in its own right (§2.6): never cut it in two where a corner slab or
+            # another mapped footway crosses it. It wins over the inferred run it stands in for and joins the
+            # mapped footway it meets; its outline is reserved so a lower-priority inferred run is still cut.
+            kept[i] = [walk]
+            for quad in _slab_quads(*edges[i]):
+                coverage.reserve(quad)
+            continue
         if "corner" in walk:
             curb, back = edges[i]
             outline = np.concatenate((curb, back[::-1]))

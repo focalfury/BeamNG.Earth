@@ -214,6 +214,8 @@ DRAIN = {"m": "m_metal_grid_drain", "tl": 2.0, "p": 12, "w": 0.45, "len": 1.0}
 DRAIN_IN, DRAIN_EVERY = 2.5, 90.0
 GUTTER = {"m": "gutter1", "tl": 8.0, "p": 14, "w": 0.5}                  # at the curb line
 LOW_GUTTER = {"m": "bne_eu_walk_concrete", "tl": 2.0, "p": 14, "w": .24, "layer": "gutter"}
+MAPPED_KERB_W = 0.15    # m: the kerb kept at the carriageway edge where a mapped footway replaces a side's slab
+                        # (sidewalks.CURB_W: the sidewalk profile's first band is the kerb, extras emits just it)
 CENTRE = {"tl": 12.0, "p": 6, "w": 0.12, "gap": 0.12}                    # a double line: two lines this far from the centre
 EDGE_LINE = {"m": "line_white", "tl": 6.4, "p": 2, "w": 0.15, "inset": 0.3}
 # The asphalt's edge where no curb ends it: East Coast USA's decal (a ragged opaque edge of gravel and dirt fading
@@ -6683,15 +6685,20 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     if street is not None or has_sidewalks(spec):
         layouts = street.walks() if street is not None else ((side, None) for side in walk_sides(spec, left_hand))
         for side, footway in layouts:
-            if side in skip_sides:              # (a mapped footway's own geometry replaces this side's run, §2.5)
-                continue
             width = footway.width if footway is not None else spec.walk
             setback = footway.setback if footway is not None else 0.
-            look = {**SIDEWALK, "side": side}
-            if footway is not None:
-                look["footway"] = footway
-            out.append((look, width, offset_polyline(pts, side * (wv / 2 + setback + width / 2))))
+            if side not in skip_sides:          # (a mapped footway's own geometry replaces this side's slab, §2.5)
+                look = {**SIDEWALK, "side": side}
+                if footway is not None:
+                    look["footway"] = footway
+                out.append((look, width, offset_polyline(pts, side * (wv / 2 + setback + width / 2))))
             if not setback:
+                # The street keeps its kerb and gutter where a mapped footway replaces the slab: the kerb is
+                # the sidewalk profile's first CURB_W m, so a narrow run of that width stands at the edge, then
+                # the gutter decal (sidewalk_diagnosis §2.5; the slab itself is the mapped footway's).
+                if side in skip_sides:
+                    out.append(({**SIDEWALK, "side": side, "kerb": True}, MAPPED_KERB_W,
+                                offset_polyline(pts, side * (wv / 2 + MAPPED_KERB_W / 2))))
                 gutter = LOW_GUTTER if footway is not None and footway.height <= LOW_EDGE_HEIGHT else GUTTER
                 out.append(({**gutter, "side": side}, gutter["w"],
                             offset_polyline(pts, side * (wv / 2 - gutter["w"] / 2))))
@@ -15326,6 +15333,14 @@ def _footway_fit(line, road):
     return float(np.median(ds)), P[k], Q[k, j[k]], tangent
 
 
+def _fit_side(fit):
+    """The sidewalk side (+1 left of the geometry, -1 right) a `_footway_fit` lies on: the cross product of the
+    carriageway's unit tangent at the foot and the footway's offset from it. Pure."""
+    _gap, _rfid, point, foot, tangent = fit
+    rel = point - foot
+    return 1 if float(tangent[0] * rel[1] - tangent[1] * rel[0]) >= 0.0 else -1
+
+
 def _junction_nodes(roads, tol=0.5):
     """Coordinates of the >= 3-arm nodes of the carriageway graph (sidewalk_diagnosis §2.2 rule 6): centreline
     vertices within tol m joined into nodes (as junctions.NODE_TOL / _EndJoin), each node's arms the road edges
@@ -15384,6 +15399,15 @@ def attach_mapped_footways(roads, frame, cells, near, seen, left_hand):
         return str(names[i]) if names is not None else ""
 
     junction_nodes = _junction_nodes(roads)
+
+    def suppress(fit):
+        """A mapped footway that does not attach still wins over the curb sidewalk it lies beside: suppress the
+        nearest carriageway's inferred centreline walk on that side (no corner restoration and no side added to
+        spec.sides: only the slab is replaced). Returns nothing; the give-back in build_tile reads attach_of."""
+        side = _fit_side(fit)
+        attached.setdefault(fit[1], set()).add(side)
+        attach_of[fid] = (fit[1], side)
+
     for fid, line, walk, name in lines:
         best = {}                                              # one fit per distinct carriageway (its best part)
         for rfid, _spec, pts in lanes:
@@ -15401,15 +15425,19 @@ def attach_mapped_footways(roads, frame, cells, near, seen, left_hand):
                 chosen = named[0]                                             # back to the best eligible fit
         if chosen is None:
             if not fits or fits[0][0] > ASSOC_M or (len(fits) > 1 and fits[1][0] < ASSOC_MARGIN * fits[0][0]):
+                if fits and fits[0][0] <= ASSOC_M:
+                    suppress(fits[0])                          # ambiguous / too close to two roads: mapped wins
                 mapped.append((fid, line, walk))               # too far / ambiguous: no curb
                 continue
             chosen = fits[0]
         _gap, rfid, point, foot, tangent = chosen
         if _near_junction(point, junction_nodes):
-            mapped.append((fid, line, walk))                   # §2.2 rule 6: at a >= 3-arm node: ambiguous
+            suppress(chosen)                                   # §2.2 rule 6: at a >= 3-arm node: mapped wins
+            mapped.append((fid, line, walk))
             continue
         if _parallel_angle(head, tangent) > ASSOC_PARALLEL_DEG:
-            mapped.append((fid, line, walk))                   # not parallel: no attach
+            suppress(chosen)                                   # not parallel (curves round a corner): mapped wins
+            mapped.append((fid, line, walk))
             continue
         rel = point - foot
         side = 1 if float(tangent[0] * rel[1] - tangent[1] * rel[0]) >= 0.0 else -1
@@ -16124,7 +16152,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                             runs_near.append({"pts": run, "side": side, "w": w, "fid": fid, "j": (at_j0, at_j1),
                                               "median": bool(look.get("median")),
                                               "open": (not _on_box(run[0], near), not _on_box(run[-1], near)),
-                                              **({"footway": footway} if footway is not None else {})})
+                                              **({"footway": footway} if footway is not None else {}),
+                                              **({"kerb": True} if look.get("kerb") else {})})
                 continue
             if walks is not None and gutter:     # gutters end where their curb turns
                 gcuts = jcuts.get((fid, side), [])
@@ -16176,12 +16205,16 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             exclude=lambda a, b: ((a, b) in straight or rampmerges.related(a, b, merge_layouts)
                                   or rampmerges.continuation(a, spec_of[a], b, spec_of[b], paint_joins))))
     if walks is not None:
-        runs_near = join_walk_ends(runs_near, [(p2[:, :2], s2.width / 2) for _, s2, p2, _ in roads]
-                                   + list(walk_cuts) + rail_cuts    # (a cut's gap stays open: a driveway, a railway)
+        blockers = [(p2[:, :2], s2.width / 2) for _, s2, p2, _ in roads] + list(walk_cuts) + rail_cuts
+        runs_near = join_walk_ends(runs_near, blockers    # (a cut's gap stays open: a driveway, a railway)
                                    + [(mapped[:, :2], 2.9) for _, mapped, _ in mapped_walks])
-        for fid, run, style in mapped_walks:
-            runs_near.append({"fid": fid, "pts": run, "w": style.width, "side": 1,
-                              "j": (False, False), "footway": style, "mapped": True})
+        # Mapped footways join each other too (§2.6): two pieces of one footway, or two meeting at a corner,
+        # merge where their ends face across a short gap that stays off every carriageway. Their own lines are
+        # not blockers here (only the carriageways and the cuts are), so a footway does not cut itself in two.
+        mapped_runs = [{"fid": fid, "pts": run, "w": style.width, "side": 1,
+                        "j": (False, False), "open": (not _on_box(run[0], near), not _on_box(run[-1], near)),
+                        "footway": style, "mapped": True} for fid, run, style in mapped_walks]
+        runs_near.extend(join_walk_ends(mapped_runs, blockers))
         legacy_surfaces = {}
         import sidewalks as _sw
         v2_walks = _sw_v2() and bool(roads)
@@ -16232,8 +16265,12 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 curb0, _ = _sw.run_geometry(run0, side, w)
                 drives0 = [] if rn.get("median") else walk_drives(run0, drive_lines, curb0)
             if footway is not None:
-                style = {"surface": footway.surface, "height": footway.height, "europe": True, "detached": detached}
-                if rn.get("mapped"):
+                # A mapped footway lies flush with the ground (§2.6): no raised slab with tall dark sides, and no
+                # grass strip beneath a floating one. A generated (European) walk keeps its own kerb height.
+                flush = rn.get("mapped")
+                style = {"surface": footway.surface, "height": 0.0 if flush else footway.height,
+                         "europe": True, "detached": detached}
+                if flush:
                     style["mapped"] = True
             else:
                 style = {}
@@ -16261,7 +16298,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 rl = [r for key in rn.get("ramp_keys", [(fid, side)]) for r in jramps.get(key, [])]
                 ramps = [] if detached else junctions.ramp_ranges(run, rl)
                 walks.append({"pts": run, "side": side, "caps": caps, "ramps": ramps, "w": w, "fid": fid,
-                              "median": rn.get("median", False), **style, **v2_extra})
+                              "median": rn.get("median", False), **style, **v2_extra,
+                              **({"kerb": True} if rn.get("kerb") else {})})
                 if v2_extra:
                     ends = []
                     for q in (run[0, :2], run[-1, :2]):
