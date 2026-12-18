@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Added
+- The United States honors OpenStreetMap's mapped stop and give-way nodes (`highway=stop` / `highway=give_way`): the map's own tags and the arms' geometry decide where each sign stands. A stop mapped on the junction stops every incoming arm for `stop=all` or with no `stop` tag, the minor-class arms for `stop=minor`, the major-class ones for `stop=major`; a `give_way` node there yields on every incoming arm. The `direction` tag picks the approach it governs, a junction sign never stands on the short median link of a divided road, and the road-class rule's own signs appear only at a junction it admits by itself, so a mapped-only junction carries no sign the map does not have. The scale check `tools/mapped_stops_scale.py` derives its expected answer from the map's tags and geometry instead of the code under test.
+
 ### Changed
 - Overture's 2026-12-16 release (schema 2.1.0) should now be accepted: only the order of the bbox fields changed in the parts we read; not tested on a full first visit in a game.
 
