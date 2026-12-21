@@ -141,7 +141,10 @@ VERSION = 2                     # pipeline version: bump when what a cell's laye
 # keyed by the Overture release alone). That build is in versions() ("osmtags"), so in every key made of the joined
 # roads (plans, cell facts, road tiles, the decoded roads' cache); the old files, with their own week's tags, are
 # fetched again once.
-LAYER_VERSIONS = {"roads": 10}
+# roads 11: dual opposing one-way carriageways converging into a two-way road (or a T-end against a cross street) move
+# their ends onto their continuation's flanks at decode, oneway_joins's convergence pass (MYE-184); the decoded road
+# layer's geometry changes, and with it plans, cell facts and tiles (FACTS_FORMAT 36, PLANS_FORMAT 115).
+LAYER_VERSIONS = {"roads": 11}
 # The decoded layers that carry the stamp of the file they were read from (MapData.layer_stamp_of): what genground's sun
 # fits kept on disk are made from (the stamp of the layer read, not of the file now: a layer kept in memory may be older)
 STAMPED_LAYERS = ("buildings", "canopy")
@@ -1078,7 +1081,9 @@ class MapData:
             import osmcolours
             import osmyears
             return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self))
+        import countrybounds
         import europewalks
+        import oneway_joins
 
         rails = getattr(self, "rail_tags", None)
         lanes = getattr(self, "lane_tags", None)
@@ -1088,6 +1093,9 @@ class MapData:
              # (the OSM road tags joined into the roads at their decode: the run's build of the tag shards,
              # "layercake" without one; roads 10, R7 of ~/bnge-tests/manifestaudit)
              "osmtags": self.osm_tags_build(network=False),
+             # (the one-way re-centering at the decode: keyed only while on, as lanesections; roads 11, MYE-184)
+             "oneway_joins": (oneway_joins.VERSION if oneway_joins.ON else False),
+             "drive_side": countrybounds.signature() if oneway_joins.ON else None,
              "gradesep": (gradesep.VERSION, gradesep.MODE) if gradesep.TUNNELS else None,
              "osmfuel": OSM_POI_VERSION if OSM_FUEL else False}
         st = getattr(self, "station_tags", None)
@@ -1664,7 +1672,11 @@ class MapData:
             # (oneway_joins moves ends in place: a copy of the caller's lonlat, never its arrays, which a mirror's
             # read-only view may be, or arrays the caller keeps, a CIP section's, the builder's)
             f.lonlat = np.array(orig, np.float64)
-        moved = oneway_joins.apply(f) > 0
+        # (the drive side of the cell's country: not an assumed right-hand traffic; keyed by countrybounds' build in
+        # versions() ("drive_side")): the lone one-way ends move to their lane of it, the convergence flanks mirror it
+        _kc = _key(key)
+        _la, _lo = _kc.center()
+        moved = oneway_joins.apply(f, oneway_joins.left_hand_at(_la, _lo)) > 0
         if not moved and len(f) == n0:
             f.lonlat = orig                 # (no end moved: the caller's own, a mirror's shared mapping, not a copy)
         moved = moved or len(f) != n0

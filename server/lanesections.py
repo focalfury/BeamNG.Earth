@@ -36,7 +36,7 @@ LANE_MAX = "lane_evidence_max"  # attrs: the most lanes the map's lane data gave
 # unsplit layer's of the same cell (>= 1: its joins' roadlanes.invalidate) in the memos keyed by cell and revision
 # (roadsys._Cells.table, paintlist._cell_key)
 # (_bnge_joinev: the joins' evidence, tq557 D3 S3: read by the decision archive only)
-KEPT = ("_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes", "_bnge_joinev")
+KEPT = ("_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes", "_bnge_joinev", "_oneway_conv")
 
 
 def _ease(s, length, reach, ends):

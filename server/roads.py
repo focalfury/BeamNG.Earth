@@ -1058,7 +1058,7 @@ def _facts_load(feats, kind, extra):
 # (bakepack.py), in place of the code hash; the plans' key holds it too (plancache.plans_format). Bump it whenever a
 # change makes other facts (level ranges, specs, lane flow, grade separations or their inputs' rules), or players keep
 # the old ones; tests/test_bake_formats.py fails until it is bumped.
-FACTS_FORMAT = 35     # 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
+FACTS_FORMAT = 36     # 36: dual one-way convergence re-centering at the decode (oneway_joins.convergence, MYE-184) and convergence taper rows (road_tapers), median suppression and tapered tile cuts; 35: the release's road facts rebuilt once: the facts and layer joins of earlier versions (stand-in, stale and lane/rail join states, tq503 / Rule G; the cellfacts and roadsys items they made) are no longer mixed in, 2026-12-11; 34: a bus station's drive lanes keep the map's width and surface (road_specs no longer widens what this process's road jobs had found: bridge ranges, specs and lane flow depended on which station tile was built first, tq410), 2026-12-09; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
 
 
 # The measured widths' specs' own version (road_specs with widths: in their facts key's extra, beside FACTS_FORMAT, so
@@ -3060,6 +3060,310 @@ _SPEED_RANK = {"motorway": 0, "trunk": 1, "primary": 2, "secondary": 3, "tertiar
                "residential": 5, "living_street": 5, "service": 6, "track": 6, "unknown": 5}
 
 
+class TaperRow(tuple):
+    """A road_tapers row (lon, lat, width at the joint m, length m), as a plain 4-tuple, with extra attributes the
+    convergence rows (MYE-184) carry: suppress_median, whether the median band/lawn ends at the joint's span, and
+    anchor ((lon, lat) or None): the point the width and span are measured from where the moved one-way end left the
+    joint (the joint's own coordinate when None). Equal to and hashed as its 4-tuple (tests and joint_desc's
+    Marshalling see the same row)."""
+    suppress_median = False
+    anchor = None
+
+    def __new__(cls, lon, lat, width, span, suppress_median=False, anchor=None):
+        self = super().__new__(cls, (lon, lat, width, span))
+        self.suppress_median = bool(suppress_median)
+        self.anchor = None if anchor is None else (float(anchor[0]), float(anchor[1]))
+        return self
+
+
+def _conv_lookup(feats):
+    """{feature id (and its lane-section parent before "~lanes"): [indices]} for _convergence_tapers."""
+    import re
+    out = {}
+    for i, fid in enumerate(feats.ids.tolist()):
+        fid = str(fid)
+        out.setdefault(fid, []).append(i)
+        base = re.sub(r"~lanes\d+-\d+$", "", fid)
+        if base != fid:
+            out.setdefault(base, []).append(i)
+    return out
+
+
+def _conv_chord(feats, i, end, a, b, mx, my):
+    import oneway_joins
+    stop = b if end == a else a
+    c = oneway_joins._chord(feats, i, end, stop, oneway_joins.CONV_CHORD_M, mx, my)
+    return None if c is None else c[0]
+
+
+def _conv_ends(feats, specs, skip=()):
+    """Every road end of feats' first rings with its outward 15 m chord: dicts for _convergence_tapers's fallback."""
+    ll = feats.lonlat
+    out = []
+    for i, sp in enumerate(specs):
+        if sp is None or i in skip:
+            continue
+        try:
+            p0 = int(feats.part_off[i])
+            r = int(feats.ring_off[p0])
+            a = int(feats.coord_off[r])
+            b = int(feats.coord_off[r + 1]) - 1
+        except (IndexError, ValueError):
+            continue
+        if b <= a:
+            continue
+        name = _txt_name(feats, i)
+        d = sp.dir if sp.dir not in (0, None) else 1
+        mx0 = 111320.0 * dmath.cos(math.radians(float(ll[a, 1])))
+        my0 = 110540.0
+        mx1 = 111320.0 * dmath.cos(math.radians(float(ll[b, 1])))
+        for end, sgn, mx in ((a, 1, mx0), (b, -1, mx1)):
+            u = _conv_chord(feats, i, end, a, b, mx, my0)
+            out.append({"i": i, "a": a, "b": b, "end": end, "sgn": sgn, "lon": float(ll[end, 0]),
+                        "lat": float(ll[end, 1]), "u": u, "v": u, "oneway": bool(sp.oneway),
+                        "travel_out": d * sgn, "cls": sp.cls, "name": name, "width": float(sp.width),
+                        "sp": sp})
+    return out
+
+
+def _txt_name(feats, i):
+    col = feats.attrs.get("name")
+    if col is None:
+        return ""
+    try:
+        v = col[i]
+    except (IndexError, TypeError):
+        return ""
+    if v is None:
+        return ""
+    return str(v)
+
+
+def _convergence_tapers(feats, specs, left_hand):
+    """Per feature: convergence taper rows (TaperRow((lon, lat, target width, span), suppress_median=True)), MYE-184.
+    The decoded layer's _oneway_conv (oneway_joins.convergence) tells where the ends moved and their original axes;
+    the target widths and span are from the built specs here (the continuation's width, the arms' share, the lateral
+    separation rate). Without metadata (an unmoved layer: fixtures, or BNE_ONEWAY_JOINS off) the same strict match is
+    made on the shared ends: opposing one-way arms, same non-empty name and DUAL_CLASSES class, V <= 60 deg, aligned
+    same-name two-way continuation (Stage 1) or a cross two-way road 60..120 deg off (Stage 2)."""
+    import oneway_joins as oj
+    out = [[] for _ in specs]
+    if not specs or not oj.ON:          # (BNGE_ONEWAY_JOINS=0: the re-centering and its tapers both off, as before)
+        return out
+    idx = _conv_lookup(feats)
+    meta = feats.__dict__.get("_oneway_conv") or {}
+    used = set()
+
+    def arm_index(fid, end=None):
+        cands = [i for i in idx.get(str(fid), []) if specs[i] is not None]
+        if not cands:
+            return None
+        if end is not None and len(cands) > 1:
+            a = min(cands, key=lambda i: dmath.hypot(
+                (float(feats.lonlat[feats.coord_off[feats.ring_off[feats.part_off[i]]], 0]) - end[0]) * 111320.0
+                * dmath.cos(math.radians(end[1])),
+                (float(feats.lonlat[feats.coord_off[feats.ring_off[feats.part_off[i]]], 1]) - end[1]) * 110540.0))
+            b = min(cands, key=lambda i: dmath.hypot(
+                (float(feats.lonlat[feats.coord_off[feats.ring_off[feats.part_off[i] + 1]] - 1, 0]) - end[0])
+                * 111320.0 * dmath.cos(math.radians(end[1])),
+                (float(feats.lonlat[feats.coord_off[feats.ring_off[feats.part_off[i] + 1]] - 1, 1]) - end[1]) * 110540.0))
+            return a if a != b else min(cands)
+        return cands[0]
+
+    for fid in sorted(meta):
+        entries = meta[fid]
+        for e in entries:
+            end = e.get("end", e.get("joint"))
+            i = arm_index(fid, end)
+            if i is None or specs[i] is None:
+                continue
+            ci = arm_index(e.get("cont"))
+            wc = float(specs[ci].width) if ci is not None and specs[ci] is not None else float(e.get("cw0", 2.0 * specs[i].width))
+            si = arm_index(e.get("sib"), e.get("joint"))
+            wi = float(specs[i].width)
+            wj = float(specs[si].width) if si is not None and specs[si] is not None else float(e.get("w0", (wi, wi))[1])
+            ti, _tj = oj.conv_targets(wi, wj, wc)
+            joint = e.get("joint", end)
+            d0 = dmath.hypot((float(end[0]) - float(joint[0])) * 111320.0
+                             * dmath.cos(math.radians(float(joint[1]))),
+                             (float(end[1]) - float(joint[1])) * 110540.0)
+            span = max(float(e.get("span", 0.0)),
+                       oj.conv_span(wc, float(e.get("a_sum", 0.0)), wi + wj)) + d0
+            out[i].append(TaperRow(float(joint[0]), float(joint[1]), float(ti), float(span),
+                                   suppress_median=True, anchor=(float(end[0]), float(end[1]))))
+            used.add(i)
+    if meta:
+        # (all matched features have their rows; a moved arm without metadata cannot be matched on its shared ends)
+        return out
+    ends = _conv_ends(feats, specs, skip=used)
+    at = {}
+    for e in ends:
+        if e["u"] is None:
+            continue
+        key = (round(e["lon"] / oj.KEY_DEG), round(e["lat"] / oj.KEY_DEG))
+        at.setdefault(key, []).append(e)
+    for key in sorted(at):
+        group = at[key]
+        arms0 = [e for e in group if e["oneway"] and e["cls"] in oj.CONV_DUAL_CLASSES]
+        if len(arms0) < 2:
+            continue
+        twos = [e for e in group if not e["oneway"] and e["cls"] in oj.CONV_DUAL_CLASSES]
+        if not twos:
+            continue
+        cands = []
+        for x in range(len(arms0)):
+            for y in range(x + 1, len(arms0)):
+                p, q = arms0[x], arms0[y]
+                if p["name"] == "" or p["name"] != q["name"] or p["cls"] != q["cls"]:
+                    continue
+                if p["travel_out"] * q["travel_out"] >= 0:
+                    continue
+                ang = oj._angle(p["u"], q["u"])
+                if ang > oj.CONV_MAX_V_DEG or p["width"] + q["width"] <= 0:
+                    continue
+                cands.append((ang, x, y))
+        cands.sort()
+        used_pair = set()
+        for _ang, x, y in cands:
+            if x in used_pair or y in used_pair:
+                continue
+            used_pair.update((x, y))
+            p, q = arms0[x], arms0[y]
+            b = oj._unit(p["u"][0] + q["u"][0], p["u"][1] + q["u"][1])
+            if b is None:
+                continue
+            opp = (-b[0], -b[1])
+            cont, best = None, oj.CONV_MAX_V_DEG + 1e-9
+            for c in twos:
+                if c["name"] == "" or c["name"] != p["name"]:
+                    continue
+                a = oj._angle(c["u"], opp)
+                if a <= oj.CONV_MAX_V_DEG and (a < best - 1e-9 or (abs(a - best) <= 1e-9
+                                                                   and c["i"] < (cont["i"] if cont else 10 ** 9))):
+                    cont, best = c, a
+            if cont is not None:
+                n = oj._left(cont["u"])
+                sp, sq = oj._sides_vs(p, q, cont["u"])
+            else:
+                near = None
+                for c in twos:
+                    a = oj._angle(c["u"], opp)
+                    if a <= oj.CONV_MAX_V_DEG or a > 120.0:
+                        continue
+                    score = abs(a - 90.0)
+                    if near is None or score < near[0] - 1e-9 or (abs(score - near[0]) <= 1e-9 and c["i"] < near[1]["i"]):
+                        near = (score, c)
+                if near is None:
+                    continue
+                cont = near[1]
+                n = oj._left(b)
+                sp, sq = oj._sides_vs(p, q, b)
+            wc = float(cont["width"])
+            ti, tj = oj.conv_targets(p["width"], q["width"], wc)
+            ai = abs(p["u"][0] * n[0] + p["u"][1] * n[1])
+            aj = abs(q["u"][0] * n[0] + q["u"][1] * n[1])
+            asum = ai + aj
+            if asum <= 1e-6:
+                continue
+            span = oj.conv_span(wc, asum, p["width"] + q["width"])
+            out[p["i"]].append(TaperRow(p["lon"], p["lat"], float(ti), float(span), suppress_median=True))
+            out[q["i"]].append(TaperRow(q["lon"], q["lat"], float(tj), float(span), suppress_median=True))
+    return out
+
+
+def taper_median_cut(tapers, lon, lat):
+    """Per point (lon, lat arrays) the signed distance (m) outside the convergence transition(s) of tapers: > 0 where
+    the median band/lawn stays, <= 0 inside a convergence taper's span (roads.TaperRow.suppress_median). None where
+    tapers has no convergence row. Deterministic from absolute positions, as taper_widths."""
+    rows = [t for t in tapers or () if getattr(t, "suppress_median", False)]
+    if not rows:
+        return None
+    lon, lat = np.asarray(lon, np.float64), np.asarray(lat, np.float64)
+    best = None
+    for t in rows:
+        tlon, tlat, _target, span = t[0], t[1], t[2], t[3]
+        anc = getattr(t, "anchor", None)
+        alon, alat = (tlon, tlat) if anc is None else anc
+        d = dnp.hypot((lon - alon) * 111320.0 * dmath.cos(math.radians(alat)), (lat - alat) * 110540.0)
+        v = d - span
+        best = v if best is None else np.minimum(best, v)
+    return best
+
+
+def clip_median(line, cut_fn, step_m=1.0, scale=None):
+    """The pieces of polyline line (k, D >= 2) where cut_fn(points (n, 2)) > 0, cut at the zero crossings. The line is
+    sampled densely first (spacing step_m metres; scale: metres per coordinate unit (sx, sy), None: both 1) so a long
+    segment crossing a convergence transition between its own vertices is cut: the median band/lawn stops at the
+    boundary even when the road has few points there. MYE-184."""
+    line = np.asarray(line, np.float64)
+    if len(line) < 2:
+        return []
+    sx, sy = (1.0, 1.0) if scale is None else (float(scale[0]), float(scale[1]))
+    pieces_pts, pieces_vals = [], []
+    for k in range(len(line) - 1):
+        a, b = line[k], line[k + 1]
+        d = math.hypot((b[0] - a[0]) * sx, (b[1] - a[1]) * sy)
+        n = max(1, int(math.ceil(d / max(step_m, 1e-6))))
+        for q in range(n):
+            t = q / n
+            pieces_pts.append(a + (b - a) * t)
+        pieces_vals.append(None)
+    pieces_pts.append(line[-1])
+    pts = np.asarray(pieces_pts, np.float64)
+    cut = np.asarray(cut_fn(pts[:, :2]), np.float64)
+    if cut is None:
+        return [line]
+    out, cur = [], []
+    for k in range(len(pts)):
+        if cut[k] > 0:
+            if not cur and k > 0 and cut[k - 1] <= 0:
+                den = cut[k] - cut[k - 1]
+                f = -cut[k - 1] / den if abs(den) > 1e-12 else 0.5
+                cur.append(pts[k - 1] + (pts[k] - pts[k - 1]) * f)
+            cur.append(pts[k])
+        elif cur:
+            if k > 0 and cut[k - 1] > 0:
+                den = cut[k - 1] - cut[k]
+                f = cut[k - 1] / den if abs(den) > 1e-12 else 0.5
+                cur.append(pts[k - 1] + (pts[k] - pts[k - 1]) * f)
+            if len(cur) >= 2:
+                out.append(np.asarray(cur))
+            cur = []
+    if len(cur) >= 2:
+        out.append(np.asarray(cur))
+    return out
+
+
+def _clip_by_cut(line, cut):
+    """The pieces of polyline line where cut > 0 (cut: one signed value per point), cut at the zero crossings by
+    linear interpolation."""
+    line = np.asarray(line, np.float64)
+    cut = np.asarray(cut, np.float64)
+    if cut is None or len(cut) != len(line):
+        return [line]
+    if (cut > 0).all():
+        return [line]
+    out, cur = [], []
+    for k in range(len(line)):
+        if cut[k] > 0:
+            if not cur and k > 0 and cut[k - 1] <= 0:
+                den = cut[k] - cut[k - 1]
+                f = -cut[k - 1] / den if abs(den) > 1e-12 else 0.5
+                cur.append(line[k - 1] + (line[k] - line[k - 1]) * f)
+            cur.append(line[k])
+        elif cur:
+            if k > 0 and cut[k - 1] > 0:
+                den = cut[k - 1] - cut[k]
+                f = cut[k - 1] / den if abs(den) > 1e-12 else 0.5
+                cur.append(line[k - 1] + (line[k] - line[k - 1]) * f)
+            if len(cur) >= 2:
+                out.append(np.asarray(cur))
+            cur = []
+    if len(cur) >= 2:
+        out.append(np.asarray(cur))
+    return out
+
+
 def road_tapers(feats, urban_fn=None, widths=None, left_hand=False):
     """Per feature: its tapers ((lon, lat, width at the joint m, length m), ...) (TAPER_*), with the widths of
     road_specs(feats, urban_fn, widths, left_hand); () none. Pure; remembered on feats (_layer_memo_keyed)."""
@@ -3081,6 +3385,10 @@ def _road_tapers_made(feats, urban_fn, widths, left_hand):
         for i, fl in enumerate(entrance_flares(feats, specs, got)):
             if fl:
                 got[i] = tuple(got[i] or ()) + fl
+    conv = _convergence_tapers(feats, specs, left_hand)     # (dual one-way convergence, MYE-184)
+    for i, rows in enumerate(conv):
+        if rows:
+            got[i] = tuple(got[i] or ()) + tuple(rows)
     return got
 
 
@@ -3267,7 +3575,9 @@ def taper_widths(width, tapers, lon, lat):
         if len(t) > 4:
             continue
         tlon, tlat, target, span = t
-        d = dnp.hypot((lon - tlon) * 111320.0 * dmath.cos(math.radians(tlat)), (lat - tlat) * 110540.0)
+        anc = getattr(t, "anchor", None)
+        alon, alat = (tlon, tlat) if anc is None else anc
+        d = dnp.hypot((lon - alon) * 111320.0 * dmath.cos(math.radians(alat)), (lat - alat) * 110540.0)
         near = d < span
         if span > 0 and near.any():
             hit = True
@@ -6821,13 +7131,52 @@ class _TileRoads:
     starts (R + 1,) (a line of < 2 points: none), boxes (R, 4) (earthfast.road_cut_boxes), and the per-road arrays
     build_tile's cut lists are made of (masks of them: _RoadCuts)."""
 
-    def __init__(self, roads):
+    def __init__(self, roads, profiles=None):
         import fast
         fast.require(240, "road_cut_boxes")
-        self.lines = [p2[:, :2] for _f2, _s2, p2, _l2 in roads]
-        self.fids = np.empty(len(roads), object)
-        self.fids[:] = [f2 for f2, _s2, _p2, _l2 in roads]
-        self.half = np.array([s2.width / 2 for _f2, s2, _p2, _l2 in roads], np.float64)
+        lines, halves, road_of, fids = [], [], [], []
+        for k, (f2, s2, p2, _l2) in enumerate(roads):
+            base = float(s2.width) / 2.0
+            prof = profiles[k] if profiles is not None and k < len(profiles) else None
+            halfs, shift = prof if prof is not None else (None, None)
+            xy = np.asarray(p2[:, :2], np.float64)
+            if shift is not None:
+                sh = np.asarray(shift, np.float64)
+                if sh.shape == (len(xy),) and np.any(sh != 0.0):
+                    xy = offset_polyline(np.c_[xy, np.zeros(len(xy))], sh)[:, :2]
+            if halfs is None:
+                lines.append(xy)
+                halves.append(base)
+                road_of.append(k)
+                fids.append(f2)
+                continue
+            h = np.asarray(halfs, np.float64) / 2.0
+            if h.shape != (len(xy),):
+                h = np.full(len(xy), base)
+            if len(xy) < 2:
+                lines.append(xy)
+                halves.append(float(h[0]) if len(h) else base)
+                road_of.append(k)
+                fids.append(f2)
+                continue
+            seg_h = (h[:-1] + h[1:]) / 2.0
+            start = 0
+            for j in range(1, len(seg_h)):
+                if abs(seg_h[j] - seg_h[start]) > 1e-9:
+                    lines.append(xy[start:j + 1])
+                    halves.append(float(seg_h[start]))
+                    road_of.append(k)
+                    fids.append(f2)
+                    start = j
+            lines.append(xy[start:len(seg_h) + 1])
+            halves.append(float(seg_h[start]))
+            road_of.append(k)
+            fids.append(f2)
+        self.lines = lines
+        self.road = np.asarray(road_of, np.int64)
+        self.fids = np.empty(len(road_of), object)
+        self.fids[:] = fids
+        self.half = np.asarray(halves, np.float64)
         self.index = {}
         for j, f2 in enumerate(self.fids.tolist()):
             self.index.setdefault(f2, []).append(j)
@@ -7256,14 +7605,15 @@ def section_lines(ex, feats, i, spec, pts, frame, lon, left_hand, country, ws):
 
 
 def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shift=None, defer_dashes=False, phase=0.,
-           lane_growth=None):
+           lane_growth=None, median_cut=None, median_step=1.0):
     """The sidewalk / gutter / marking polylines of one road: [(look dict with m / tl / p, width, pts)].
     pts: its centreline (k, 3) in the anchor frame (a whole ground part: its broken lines' dashes start their cycle at
     its start, so they meet across tiles); lon: its longitude; country: ISO code (markings.style: the country's line
     colours, widths and dash patterns; by longitude when unknown); osm: OpenStreetMap's lane tags of the road
     (railtags.LANE_COLUMNS: the lines lane by lane, markings.lane_plan); ws: its width at each point of pts where
     it tapers (taper_widths: its edges, curbs and lane lines follow); shift: its lines' shift (m, + left) at
-    each point at a merge or split (shift_at: its markings only). Pure."""
+    each point at a merge or split (shift_at: its markings only); median_cut: per point signed distance outside a
+    convergence transition (taper_median_cut: <= 0 ends the median band and its lines, MYE-184). Pure."""
     import markings
     from europewalks import LOW_EDGE_HEIGHT
     out = []
@@ -7296,14 +7646,29 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
             # (each carriageway's half, a hair short of the middle: touching the other's carriageway where the gap
             # narrows, the band was cut away)
             band = max(0.3, mw / 2 - 0.15) if mw <= MEDIAN_SLAB_M else MEDIAN_CURB_W
-            out.append(({**SIDEWALK, "side": ms, "median": True}, band, offset_polyline(pts, ms * (wv / 2 + band / 2))))
+
+            def median_out(look_, width_, line_):
+                # (MYE-184: a convergence taper suppresses the median band and its lines inside its span; the band ends
+                # cleanly at the transition's boundary instead of running into the wedge)
+                if median_cut is None:
+                    pieces = [line_]
+                elif callable(median_cut):
+                    pieces = clip_median(line_, median_cut, median_step)
+                else:
+                    pieces = _clip_by_cut(line_, median_cut)
+                for piece in pieces:
+                    if len(piece) >= 2:
+                        out.append((look_, width_, piece))
+
+            median_out({**SIDEWALK, "side": ms, "median": True}, band,
+                       offset_polyline(pts, ms * (wv / 2 + band / 2)))
             if kind == "paved":     # a double yellow line along it (Boston Street, Mapillary 2026-10-17) ...
                 look = {"m": st.centre, "tl": CENTRE["tl"], "p": CENTRE["p"]}
                 # ... where centre lines are white one solid white edge line along the median's curb (PR #146)
                 for k in ((0,) if st.centre == "line_white" else (0, 1)):
-                    out.append((look, st.w, offset_polyline(
-                        pts, ms * (wv / 2 - EDGE_LINE["inset"] - k * (st.w + st.double_gap)))))
-            out.append(({**GUTTER, "side": ms}, GUTTER["w"], offset_polyline(pts, ms * (wv / 2 - GUTTER["w"] / 2))))
+                    median_out(look, st.w, offset_polyline(
+                        pts, ms * (wv / 2 - EDGE_LINE["inset"] - k * (st.w + st.double_gap))))
+            median_out({**GUTTER, "side": ms}, GUTTER["w"], offset_polyline(pts, ms * (wv / 2 - GUTTER["w"] / 2)))
     base = pts                              # (the asphalt's own line: its edge decal)
     if shift is not None:                   # (the markings from here on: shifted at a merge / split)
         pts = offset_polyline(pts, shift)
@@ -15879,6 +16244,47 @@ def _cornered(jcuts, roads):
     return out
 
 
+def _topology_roads(frame, roads, seen):
+    """roads with each convergence arm's moved end (oneway_joins.convergence) snapped back to its joint node for the
+    topology readers only (junctions.find's corners/crosswalks, roadcorners and furniture's signal/sign arms): their
+    node stays where the map joined the roads (MYE-184: moving the drawn ends onto the continuation's flanks must not
+    disconnect the junction). The drawn geometry (roads) is unchanged."""
+    import re
+    anchors = {}
+    for fid, (feats, _i, _sp) in seen.items():
+        meta = feats.__dict__.get("_oneway_conv") or {}
+        for k, ents in meta.items():
+            for e in ents:
+                anchors.setdefault(k, []).append(e)
+    if not anchors:
+        return roads
+    out = []
+    for fid, spec, pts, lon in roads:
+        ents = anchors.get(fid) or anchors.get(re.sub(r"~lanes\d+-\d+$", "", str(fid))) or ()
+        if not ents or len(pts) < 2:
+            out.append((fid, spec, pts, lon))
+            continue
+        q = pts
+        for e in ents:
+            end = e.get("end")
+            joint = e.get("joint")
+            if end is None or joint is None:
+                continue
+            ex_, ey_, _ = frame.geodetic_to_enu(np.array([end[1]]), np.array([end[0]]), np.array([0.0]))
+            jx_, jy_, _ = frame.geodetic_to_enu(np.array([joint[1]]), np.array([joint[0]]), np.array([0.0]))
+            exy = np.array([float(ex_[0]), float(ey_[0])])
+            jxy = np.array([float(jx_[0]), float(jy_[0])])
+            d0 = float(dmath.hypot(q[0, 0] - exy[0], q[0, 1] - exy[1]))
+            d1 = float(dmath.hypot(q[-1, 0] - exy[0], q[-1, 1] - exy[1]))
+            k = 0 if d0 <= d1 else len(q) - 1
+            if min(d0, d1) <= 2.0:
+                if q is pts:
+                    q = pts.copy()
+                q[k, 0], q[k, 1] = jxy[0], jxy[1]
+        out.append((fid, spec, q, lon))
+    return out
+
+
 def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=None, widths=None, props=None,
                lines=None, wires=None, town=None, park=None, left_hand=False, structures=(), mph=True, tunnels=None,
                buried=0.0, lamp_region=None, country=None,
@@ -15997,6 +16403,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                        else sp._replace(urban=False, median=None, street=None) if fid in short_apps
                        else sp),
                       pts, lon) for fid, sp, pts, lon in roads]
+    jroads = _topology_roads(frame, roads, seen)      # (convergence arms' junction ends snapped back for topology readers)
     mapped_walks = []
     european_walks = walks is not None and europewalks.enabled()
     if european_walks:
@@ -16186,7 +16593,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 de_signs = [s for f in cells if f is not None for s in railtags.sign_nodes(f)]
                 de_ctx = designs.context(frame, cells, de_routes, priority, de_signs, towns=de_towns)
     corners, jcuts, crosswalks, jramps, jlines, jinternal = ({}, {}, [], {}, {}, set()) if walks is None else \
-        junctions.find(roads, has_sidewalks, None, left_hand=left_hand,
+        junctions.find(jroads, has_sidewalks, None, left_hand=left_hand,
                        single_lane=_single_lane_fn(line_country, roads[0][3] if roads else None))
     teeth = []                                  # Sweden's give-way lines (markings.give_way_lines), M16's squares;
                                                 # Germany's Wartelinie (markings.wait_lines)
@@ -16394,7 +16801,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     # where both roads have them; corner_cuts end those road sides' straight edge lines and decals at the tangents
     import roadcorners
     corner_chunks, corner_cuts = roadcorners.tile(
-        roads, box, not ROADS_IN_GROUND, line_country, left_hand,
+        jroads, box, not ROADS_IN_GROUND, line_country, left_hand,
         rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=lot_aisles, exact=wexact)
     chunks.extend(corner_chunks)
     import rampmerges, roadmarkings
@@ -16413,50 +16820,71 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     paint_joins = rampmerges.through_joins(roads, going_on)
     # (the cut lists below as masks of the tile's roads packed once, _RoadCuts: a list of every other road per cut kind
     # and road was O(roads^2) a tile, each packed again for the kernel)
+    road_prof = []
+    for fid, spec, pts, lon in roads:           # (each road's tapers / widths / merge shift, MYE-184)
+        tp, ws, sh, mc = (), None, None, None
+        if fid in seen:
+            tp = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: road_tapers(f, urban_fn, widths, left_hand))
+            if tp:
+                tla, tlo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+                ws = taper_widths(spec.width, tp, tlo, tla)
+                conv_tp = [t for t in tp if getattr(t, "suppress_median", False)]
+                if conv_tp:
+                    _step = max(0.5, min(float(t[3]) for t in conv_tp) / 32.0)
+
+                    def _mc(P, _tp=tp, _fr=frame):
+                        _la, _lo, _ = _fr.enu_to_geodetic(P[:, 0], P[:, 1], np.zeros(len(P)))
+                        return taper_median_cut(_tp, _lo, _la)
+                    mc = (_mc, _step)
+            if fid not in jinternal:
+                ls = joint_desc(road_copies.get(fid, [seen[fid][:2]]),
+                                lambda f: lane_shifts(f, urban_fn, widths, left_hand))
+                if ls:
+                    sla, slo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+                    sh = shift_at(ls, slo, sla)
+        road_prof.append((tp, ws, sh, mc))
     if roads:
-        tr = _TileRoads(roads)
+        tr = _TileRoads(roads, [(ws, sh) for _tp, ws, sh, _mc in road_prof])
         fids_l = tr.fids.tolist()
+        road_ix = tr.road
         straight_of, stems_of, going_of = _pairs_of(straight), _pairs_of(stems), _pairs_of(going_on)
         paintc_of, cornered_of = _pairs_of(paint_continuations), _pairs_of(cornered)
         hw_cut = tr.half + CUT_MARGIN
-        built_m = np.array([s2.kind in BUILT for _f2, s2, _p2, _l2 in roads], bool)
+        built_m = np.array([roads[k][1].kind in BUILT for k in road_ix], bool)
         ring_m = np.array([f2 in ring_dir for f2 in fids_l], bool)
-        width_a = np.array([s2.width for _f2, s2, _p2, _l2 in roads], np.float64)
+        width_a = np.array([roads[k][1].width for k in road_ix], np.float64)
         # (sidewalks v2: the driveways cut no walk, it runs on across them with a lowered kerb: drives below)
         v2_on = walks is not None and _sw_v2()
-        drive_m = np.array([v2_on and f2 in seen and is_driveway(seen[f2][0], seen[f2][1], s2)
-                            for f2, s2, _p2, _l2 in roads], bool)
-        sw_m = np.array([bool(has_sidewalks(s2)) for _f2, s2, _p2, _l2 in roads], bool)
-        walk_a = np.array([s2.walk if sw else 0.0 for (_f2, s2, _p2, _l2), sw in zip(roads, sw_m.tolist())],
+        drive_m = np.array([v2_on and roads[k][0] in seen
+                            and is_driveway(seen[roads[k][0]][0], seen[roads[k][0]][1], roads[k][1])
+                            for k in road_ix], bool)
+        drive_m_road = np.array([v2_on and f2 in seen and is_driveway(seen[f2][0], seen[f2][1], s2)
+                                 for f2, s2, _p2, _l2 in roads], bool)
+        sw_m = np.array([bool(has_sidewalks(roads[k][1])) for k in road_ix], bool)
+        walk_a = np.array([roads[k][1].walk if sw else 0.0 for k, sw in zip(road_ix.tolist(), sw_m.tolist())],
                           np.float64)
         ring_hw = tr.half + np.where(ring_m, islands.ENTRY_CLEAR_M, 0.0)
         decal_far = tr.half + (EDGE_DECAL["w"] + EDGE_DECAL_GAP_M)
-        all_m = np.ones(len(roads), bool)
+        all_m = np.ones(len(fids_l), bool)
     grassy, leaves = set(), {}                  # ((fid, side) of a rural road whose edge is grass, the fallen leaves
     if wear and cover_fn is not None and roads:  # along its edges: roadwear.verges)
         import roadwear
         if roadwear.tier_of(wear) > 0:
             grassy, leaves = roadwear.verges(frame, roads, cover_fn, has_sidewalks,
                                              roadwear.fall_of(wear, frame.lat0) if roadwear.tier_of(wear) >= 2 else 0.0)
-    for fid, spec, pts, lon in roads:
-        ws = None                               # (tapered where it meets a road of another width: road_tapers)
-        if fid in seen:
-            tp = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: road_tapers(f, urban_fn, widths, left_hand))
-            if tp:
-                tla, tlo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-                ws = taper_widths(spec.width, tp, tlo, tla)
+    for k_road, (fid, spec, pts, lon) in enumerate(roads):
+        tp, ws, sh, mc = road_prof[k_road]
         half = spec.width / 2 if ws is None else (ws[:-1] + ws[1:]) / 4  # surface paints each segment at its mean
         traffic_lines.append((half, pts))
-        sh = None                               # (its lines shifted at a merge / split: lane_shifts)
-        if fid in seen and fid not in jinternal:
-            ls = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: lane_shifts(f, urban_fn, widths, left_hand))
-            if ls:
-                sla, slo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-                sh = shift_at(ls, slo, sla)
         import lanesections
         phase = lanesections.phase(*seen[fid][:2]) if fid in seen else 0.
+        if isinstance(mc, tuple):
+            _mcf, _mcs = mc
+        else:
+            _mcf, _mcs = mc, 1.0
         ex = extras(spec, pts, lon, left_hand, line_country, lane_tags(*seen[fid][:2]) if fid in seen else None, ws,
-                    sh, defer_dashes=True, phase=phase) if fid not in jinternal or fid in whole else []    # inside a junction: none
+                    sh, defer_dashes=True, phase=phase, median_cut=_mcf,
+                    median_step=_mcs) if fid not in jinternal or fid in whole else []
         if fid in jinternal:                    # (a through road's piece between two close junctions: its lines only)
             ex = [e for e in ex if e[0].get("kind")]
         if not ex:
@@ -16496,7 +16924,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         line_ok = nst.copy()                    # (nor a ramp's related road or its continuation)
         for j in np.flatnonzero(nst).tolist():
             if rampmerges.related(fid, fids_l[j], merge_layouts) or \
-                    rampmerges.continuation(fid, spec, fids_l[j], roads[j][1], paint_joins):
+                    rampmerges.continuation(fid, spec, fids_l[j], roads[int(road_ix[j])][1], paint_joins):
                 line_ok[j] = False
         for look, w, line in ex:
             french_paint = franceroads.enabled(spec) and look["m"] == franceroads.PAINT_MATERIAL
@@ -16638,7 +17066,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                         wk["town_mat"] = mats[0]
             wear_lines = {fid: line for fid, _sp, line, _lon in roads}
         if v2_walks:                            # (sidewalks v2: the driveways a walk crosses, each road's kerb)
-            drive_lines = [(p2[:, :2], s2.width / 2) for (_f2, s2, p2, _l2), d in zip(roads, drive_m.tolist()) if d]
+            drive_lines = [(p2[:, :2], s2.width / 2) for (_f2, s2, p2, _l2), d in zip(roads, drive_m_road.tolist()) if d]
             kerb_of = road_rolls(seen, country, widths)
         for rn in runs_near:
             fid, side, w, run0 = rn["fid"], rn["side"], rn["w"], rn["pts"]
@@ -16743,7 +17171,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         rail_beds = railxing.rail_obstacles(frame, cells, own_box)
         if sign_obstacles is not None:
             sign_obstacles.ground = ground
-        props.extend(furniture.place(roads, walks, own_box, wires=wires, town=bool(town), left_hand=left_hand,
+        props.extend(furniture.place(jroads, walks, own_box, wires=wires, town=bool(town), left_hand=left_hand,
                                      decks=[(p, h) for p, h, _depth in traffic_decks], clearance=clearance,
                                      signals=signals, buried=buried, region=lamp_region, country=country,
                                      priority=priority, ground=ground, development=development,

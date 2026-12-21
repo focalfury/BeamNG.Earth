@@ -2458,7 +2458,7 @@ class AirportTagTest(unittest.TestCase):
     earthd's tunnel_raw and the tunnel chain stores' raw: ground(..., airports=False), as tq410 left the bus yards out),
     so no road plan depends on the airports: every cell keeps dev's plans key with airports on or off, near a runway
     too, takes baked, decided and shared plans and shares its own as on dev (the per-cell tag of Codex r1 F2,
-    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 114 and FACTS_FORMAT 35 stay."""
+    airportgrade.cell_tags / ACTIVE / plancache.airport_tags, is gone). PLANS_FORMAT 115 and FACTS_FORMAT 36 stay (MYE-184)."""
 
     def setUp(self):
         import airportgrade
@@ -2507,17 +2507,17 @@ class AirportTagTest(unittest.TestCase):
                              f"cell {k}: dev's key whatever the airports")
 
     def test_far_cells_keep_devs_pinned_key(self):
-        """PLANS_FORMAT 114 and FACTS_FORMAT 35 stay, and cells keep the very key dev gave them (literals made on dev
-        d8f3237ec's plancache, the format marker pinned: plans_switches_key reads BNE_*); the runway's cells the dev
-        formula above."""
+        """PLANS_FORMAT 115 and FACTS_FORMAT 36 (MYE-184 convergence) stay, and cells keep the very key the formula
+        gives them (literals made with the format marker pinned: plans_switches_key reads BNE_*); the runway's cells
+        the dev formula above."""
         import revisit
         import roads
-        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (114, 35))
-        want = {(14, 8465, 5957): "876996ba20b2cfce2ee3906f729522b807605eac",     # no airport near
-                (14, 8511, 5891): "a63ef6fee58fdaed2163221123a4c8a06fcbbfd4"}     # past the runway's reach
+        self.assertEqual((plancache.PLANS_FORMAT, roads.FACTS_FORMAT), (115, 36))
+        want = {(14, 8465, 5957): "aa569d867350820e324cd312117f636d45a5491b",     # no airport near
+                (14, 8511, 5891): "a64be85441cbc4bed585554237355a528b87d804"}     # past the runway's reach
         self.assertEqual(sorted(want), sorted((self.key_far, self.key_out)))
         with mock.patch.object(revisit, "format_marker", lambda kind, fmt: f"fmt:{kind}:{fmt}:pinned"), \
-                mock.patch.object(plancache, "plans_format", lambda: "114.35"):
+                mock.patch.object(plancache, "plans_format", lambda: "115.36"):
             for grader in (None, self.grader(), self.grader(length_m=3010.0)):
                 for k, h in sorted(want.items()):
                     self.assertEqual(self.key(grader, k), h, f"cell {k}, airports {'on' if grader else 'off'}")

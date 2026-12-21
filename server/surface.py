@@ -391,16 +391,28 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
             for ring in (roadsmod.quick_ground_parts if quick else roadsmod.ground_parts)(feats, i):   # not bridges / tunnels
                 if pfr is not None:
                     ring = placement.ring(pfr, feats, i, ring, specs[i], fid)
-                line(ring[:, 0], ring[:, 1], specs[i], aisle,
-                     () if quick else roadsmod.joint_desc(copies.get(fid, [(feats, i)]), taper_of))
+                tp = () if quick else roadsmod.joint_desc(copies.get(fid, [(feats, i)]), taper_of)
+                line(ring[:, 0], ring[:, 1], specs[i], aisle, tp)
                 if ms is not None and mw > roadsmod.MEDIAN_SLAB_M and len(ring) >= 2:
-                    # the median's ground: lawn (report #48, Boston Street, 2026-10-17)
+                    # the median's ground: lawn (report #48, Boston Street, 2026-10-17); MYE-184: no lawn inside a
+                    # convergence transition (its median ends where the taper begins)
                     sc = np.array([111320.0 * dmath.cos(math.radians(float(ring[0, 1]))), 110540.0])
                     xy = (ring[:, :2] - ring[0, :2]) * sc
                     off = roadsmod.offset_polyline(np.c_[xy, np.zeros(len(xy))],
                                                    ms * (specs[i].width / 2 + mw / 2))[:, :2] / sc + ring[0, :2]
-                    c, r = to_px(off[:, 0], off[:, 1])
-                    add(lawn, np.asarray(c, np.float64), np.asarray(r, np.float64), mw / 2)
+                    conv_tp = [t for t in tp if getattr(t, "suppress_median", False)] if tp else []
+                    if conv_tp:
+                        import math as _math
+                        mcut_fn = lambda P, _tp=tp: roadsmod.taper_median_cut(_tp, P[:, 0], P[:, 1])  # noqa: E731
+                        step_m = max(0.5, min(float(t[3]) for t in conv_tp) / 32.0)
+                        scale = (111320.0 * dmath.cos(_math.radians(float(ring[0, 1]))), 110540.0)
+                        pieces = roadsmod.clip_median(off, mcut_fn, step_m, scale)
+                    else:
+                        pieces = [off]
+                    for piece in pieces:
+                        if len(piece) >= 2:
+                            c, r = to_px(piece[:, 0], piece[:, 1])
+                            add(lawn, np.asarray(c, np.float64), np.asarray(r, np.float64), mw / 2)
     for la, lo, spec in extra:
         line(np.asarray(lo), np.asarray(la), spec, False)
     # ramp gores, paved (gore_fills, in a frame at the grid's middle)
