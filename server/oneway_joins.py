@@ -12,7 +12,10 @@ aligned two-way continuation of the same name: MYE-184 Stage 1; or a T-end pair 
 at one node, both ends move onto their own flank of that road, the lateral move fading over a blend long enough that
 the two carriageways never cross (CONV_BLEND_FACTOR). The two carriageway ribbons then fill the two halves of the
 continuation's width. The built road layer adds the matching convergence taper rows (roads.road_tapers), and the
-position of the moved ends is recorded on the layer for them (_oneway_conv, keyed by feature id).
+position of the moved ends is recorded on the layer for them (_oneway_conv, keyed by feature id). The one-way sense
+of an end is the layer's built `oneway` rule (Overture access restrictions, what road_specs gives Spec.oneway / dir),
+falling back to the osm_oneway tag column: a merged feature's tag column can be empty in one cell copy while the
+carriageway is one-way in every cell (MYE-197: a one-way carriageway must never be taken for a two-way cross street).
 
 BNGE_ONEWAY_JOINS=0 turns it off.
 """
@@ -24,7 +27,7 @@ import numpy as np
 import dmath
 
 ON = os.environ.get("BNGE_ONEWAY_JOINS", "1") != "0"
-VERSION = 2                 # 2: dual one-way convergence re-centering (MYE-184, Stage 1 + Stage 2)
+VERSION = 3                 # 3: convergence reads the built oneway rule, not the per-cell osm_oneway tag column (MYE-197); 2: dual one-way convergence re-centering (MYE-184, Stage 1 + Stage 2)
 BLEND_M = 20.0
 TWO_WAY_W_M = 8.0         # a two-way's width when OpenStreetMap gives no lane count
 LANE_M = 3.3
@@ -177,6 +180,25 @@ def _chord(feats, i, start, stop, step, mx, my):
     return _unit((float(ll[j][0]) - float(p0[0])) * mx, (float(ll[j][1]) - float(p0[1])) * my), cum
 
 
+def _oneway_rule(feats, i):
+    """Feature i's one-way sense from the layer's built 'oneway' rule (+1 along the geometry, -1 against, 0 two-way or
+    no rule): Overture's access restrictions, the source road_specs gives the built Spec.oneway / dir. A merged
+    feature's osm_oneway tag column can be empty in one cell copy (the joined tag came from another of its ways) while
+    the rule still has the carriageway one-way in every cell: convergence must read the same sense as the built road."""
+    rules = getattr(feats, "rules", None)
+    t = None if not rules else rules.get("oneway")
+    if t is None or len(t.feature) == 0:
+        return 0
+    try:
+        j = t.major(i)
+        v = float(t.value[j]) if j is not None and j >= 0 else 0.0
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return 0
+    if not math.isfinite(v) or v == 0.0:
+        return 0
+    return 1 if v > 0 else -1
+
+
 def _ends(feats, cls_col, ow_col, lanes_col, need=None):
     """Every road end of feats' first rings: dicts {i, a, b, end, sgn, lon, lat, ow, cls, name, lanes, width,
     travel_out}. One-way and two-way ends alike; need: only classes in this set."""
@@ -196,7 +218,9 @@ def _ends(feats, cls_col, ow_col, lanes_col, need=None):
             continue
         if b <= a:
             continue
-        ow = _onewayval(ow_col[i]) if ow_col is not None else 0
+        ow = _oneway_rule(feats, i)
+        if ow == 0:
+            ow = _onewayval(ow_col[i]) if ow_col is not None else 0
         ln = _lanes(lanes_col, i)
         name = _txt(feats.attrs.get("name"), i)
         w = est_width(cls, ow != 0, ln)

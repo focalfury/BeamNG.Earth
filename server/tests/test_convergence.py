@@ -458,6 +458,49 @@ class SpotFixturesTest(unittest.TestCase):
                 self.assertFalse(ribbon_overlap(f, i, j), f"raw Spot A ribbons {i} and {j} overlap")
 
 
+class OnewayRuleTest(unittest.TestCase):
+    """Convergence reads the one-way sense from the layer's built oneway rule (Overture access restrictions, the source
+    of Spec.oneway / dir), not only the per-cell osm_oneway tag column: a merged feature's tag can be empty in one
+    cell copy (the joined tag came from another of its ways) while the carriageway is one-way in every cell."""
+
+    def test_convergence_reads_built_oneway_rule_when_tag_column_is_empty(self):
+        a = cluster(28.0, 6.5, 9.8, 12.4)
+        oneway_joins.apply(a, False)
+        b = cluster(28.0, 6.5, 9.8, 12.4)
+        ow = b.attrs["osm_oneway"].copy()
+        ow[1] = ""
+        b.attrs["osm_oneway"] = ow
+        oneway_joins.apply(b, False)
+        self.assertIsNotNone(b.__dict__.get("_oneway_conv"),
+                             "an arm whose osm_oneway tag is empty is still one-way by its built oneway rule")
+        self.assertEqual(a.lonlat.tobytes(), b.lonlat.tobytes(),
+                         "same geometry whether the tag column or the rule carries the one-way sense")
+        ra, rb = roads.road_tapers(a), roads.road_tapers(b)
+        self.assertEqual([tuple(r[:4]) for r in ra[1]], [tuple(r[:4]) for r in rb[1]])
+        self.assertAlmostEqual(rb[1][0][2] + rb[2][0][2], 12.4, delta=0.05,
+                               msg="the arms' targets still fill the continuation width")
+        for i in range(3):
+            for j in range(i + 1, 3):
+                self.assertFalse(ribbon_overlap(b, i, j), f"ribbons {i} and {j} overlap")
+
+    def test_multi_pair_cell_without_continuation_does_not_mispair_a_oneway_carriageway(self):
+        # a neighbour cell copy of a multi-pair/T-end node (Spot A-like): both pairs' arms, no aligned continuation
+        # in this cell, and one New River carriageway's osm_oneway tag column empty while its built oneway rule says
+        # one-way. It must not be taken for a two-way cross street (Stage 2) and drag the Esperanza pair onto it.
+        lines = [ray(261.4, 90.0), ray(233.4, 90.0), ray(307.0, 90.0), ray(0.5, 90.0)]
+        f = make_road(lines, ["primary"] * 4, [9.285, 9.917, 9.946, 9.999],
+                      ["Esperanza Road"] * 2 + ["New River Road"] * 2,
+                      [1.0, -1.0, 1.0, -1.0], [2.0] * 4, ids=["e1", "e2", "n1", "n2"])
+        f.attrs["osm_oneway"] = np.array(["yes", "-1", "yes", ""], object)
+        orig = f.lonlat.copy()
+        moved, meta = oneway_joins.convergence(f, False)
+        self.assertEqual(meta, {}, "no two-way road at this node: no convergence and no Stage 2 mispairing")
+        self.assertEqual(moved, 0)
+        self.assertEqual(f.lonlat.tobytes(), orig.tobytes(), "nothing moves")
+        self.assertFalse(any(getattr(r, "suppress_median", False) for rr in roads.road_tapers(f) for r in rr),
+                         "no convergence taper rows in this cell copy")
+
+
 class NegativeCasesTest(unittest.TestCase):
     def test_switch_off_keeps_the_old_output(self):
         from unittest import mock
