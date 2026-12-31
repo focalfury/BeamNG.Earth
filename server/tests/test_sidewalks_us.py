@@ -1,0 +1,302 @@
+"""US town curbs, gutters and per-side corner/bend joins (MYE-206): the four real Yorba Linda junctions."""
+import json
+import os
+import sys
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import geodesy  # noqa: E402
+import mapgeom  # noqa: E402
+import roads  # noqa: E402
+import sidewalks  # noqa: E402
+
+FIXTURES = json.loads(r'''{"13347251":{"ll":[[-117.7737399,33.8879157],[-117.7737041,33.8878821],[-117.7736828,33.8878408],[-117.7736746,33.8877962],[-117.7736687,33.8876789],[-117.7735918,33.8857203],[-117.773594,33.8856843],[-117.7736007,33.8856578],[-117.7736124,33.8856325],[-117.7736296,33.8856096],[-117.7736702,33.8855802],[-117.7736996,33.8855687],[-117.7737307,33.8855609],[-117.7738057,33.8855521],[-117.7740544,33.8855411],[-117.7741296,33.885534],[-117.774172,33.8855263],[-117.7743163,33.8854877],[-117.7744458,33.8854635]],"tags":{"name":"Via Brumosa","width":"11","lanes":"2","surface":"asphalt"}},"1597325155":{"ll":[[-117.7742848,33.8847428],[-117.7742814,33.8848506],[-117.7742852,33.884958],[-117.7743016,33.8850656],[-117.7743279,33.8851718],[-117.774361,33.8852766],[-117.7744022,33.8853803],[-117.7744458,33.8854635]],"tags":{"name":"Via Azafran","width":"15","lanes":"2","surface":"asphalt"}},"764080258":{"ll":[[-117.7744458,33.8854635],[-117.7745329,33.8855992],[-117.7746358,33.8857269],[-117.7747481,33.8858371],[-117.7749056,33.8859697],[-117.7749669,33.8860115],[-117.7750552,33.8860638],[-117.7751378,33.8861069],[-117.7752133,33.8861422],[-117.7753809,33.8862056],[-117.7755946,33.8862702],[-117.7757066,33.886304]],"tags":{"name":"Via Azafran","sidewalk":"separate","width":"12.5","lanes":"2","surface":"asphalt"}},"853258899":{"ll":[[-117.7737399,33.8879157],[-117.7737866,33.8879382],[-117.7738391,33.8879487],[-117.7743586,33.8879423],[-117.7744017,33.887946],[-117.7744333,33.8879522],[-117.7745021,33.8879783]],"tags":{"name":"Via Del Palmar","sidewalk:left":"separate","sidewalk:right":"no","width":"11","lanes":"2","surface":"asphalt"}},"13289894":{"ll":[[-117.772762,33.8894369],[-117.7727183,33.8894108],[-117.7726874,33.8894025],[-117.7726552,33.889399],[-117.772275,33.8894077]],"tags":{"name":"Camino De Los Cantos","width":"11","lanes":"2","surface":"asphalt"}},"13362914":{"ll":[[-117.7727777,33.8903574],[-117.7728178,33.890143],[-117.7728202,33.8900166],[-117.7728006,33.8895197],[-117.7727895,33.8894756],[-117.772762,33.8894369]],"tags":{"name":"Via Ventosa","sidewalk":"right","width":"11","lanes":"2","surface":"asphalt"}},"13292382":{"ll":[[-117.7723954,33.8876743],[-117.772436,33.8876621],[-117.7724717,33.8876419],[-117.7724927,33.8876214],[-117.7725072,33.8875973],[-117.7725165,33.8875622],[-117.7725178,33.8875261],[-117.7724269,33.8851647],[-117.772394,33.8844078],[-117.7723869,33.8843722],[-117.7723758,33.8843468],[-117.7723519,33.884317],[-117.7723274,33.8842994],[-117.7722881,33.8842847],[-117.7722452,33.8842815]],"tags":{"name":"Vista Dell Amigo","width":"11","lanes":"2","surface":"asphalt"}},"13322699":{"ll":[[-117.7712591,33.8846378],[-117.771434,33.8845454],[-117.7715117,33.8845128],[-117.7721927,33.8842924],[-117.7722452,33.8842815]],"tags":{"name":"Via Jardin","width":"11","lanes":"2","surface":"asphalt"}}}''')
+
+WAY_NODE = {
+    "1": (33.8854635, -117.7744458),
+    "2": (33.8879157, -117.7737399),
+    "3": (33.8894370, -117.7727620),
+    "4": (33.8842820, -117.7722450),
+}
+
+
+def _rules(entries, kind="text"):
+    if not entries:
+        from test_roads import rules
+        return rules([])
+    from test_roads import rules
+    return rules(entries, kind)
+
+
+def _make(ids, lat, lon):
+    ways = [FIXTURES[i] for i in ids]
+    base = geodesy.EnuFrame(lat, lon, 0.0)
+    la0, lo0, _ = base.enu_to_geodetic(-110.0, -110.0, 0.0)
+    frame = geodesy.EnuFrame(float(la0), float(lo0), 0.0)
+    coords, part_off, ring_off, coord_off = [], [0], [0], [0]
+    for w in ways:
+        for x, y in w["ll"]:
+            coords.append((x, y))
+        coord_off.append(len(coords))
+        ring_off.append(len(coord_off) - 1)
+        part_off.append(len(ring_off) - 1)
+    n = len(ways)
+    attrs = {
+        "class": np.array(["residential"] * n, object),
+        "subtype": np.array(["road"] * n, object),
+        "name": np.array([w["tags"].get("name", "") for w in ways], object),
+        "osm_sidewalk": np.array([w["tags"].get("sidewalk", "") or "" for w in ways], object),
+        "osm_sidewalk_left": np.array([w["tags"].get("sidewalk:left", "") or "" for w in ways], object),
+        "osm_sidewalk_right": np.array([w["tags"].get("sidewalk:right", "") or "" for w in ways], object),
+        "osm_lanes": np.array([float(w["tags"]["lanes"]) if w["tags"].get("lanes") else np.nan for w in ways]),
+        "osm_width": np.array([float(w["tags"]["width"]) if w["tags"].get("width") else np.nan for w in ways]),
+        "osm_maxspeed": np.array([w["tags"].get("maxspeed", "") for w in ways], object),
+    }
+    feat = mapgeom.Features(
+        layer="roads", ids=np.array(ids, object), kind=np.full(n, mapgeom.LINE, np.uint8),
+        part_off=np.array(part_off, np.int64), ring_off=np.array(ring_off, np.int64),
+        coord_off=np.array(coord_off, np.int64), lonlat=np.array(coords, np.float64), attrs=attrs,
+        rules={"surface": _rules([(i, "asphalt") for i in range(n)]), "width": _rules([]),
+               "level": _rules([]), "flags": _rules([]), "subclass": _rules([])})
+    return feat, frame
+
+
+def _build(place, ids, lat, lon, **kw):
+    feat, frame = _make(ids, lat, lon)
+    urban = lambda la, lo: np.ones(np.shape(la), bool)  # noqa: E731
+    flat = lambda la, lo: np.full(np.shape(la), 0.0)  # noqa: E731
+    walks, rows = [], []
+    chunks = roads.build_tile(frame, 0, 0, [feat], flat, urban, walks=walks, roads_out=rows,
+                             country="US", left_hand=False, **kw)
+    nlat, nlon = WAY_NODE[place]
+    node = np.asarray(frame.geodetic_to_enu(nlat, nlon, 0.0)[:2], np.float64)
+    return frame, node, walks, rows, chunks
+
+
+def _runs(walks):
+    return [w for w in walks if "pts" in w and "corner" not in w]
+
+
+def _corners(walks):
+    return [w["corner"] for w in walks if "corner" in w]
+
+
+def _curb_ends(walks):
+    out = []
+    for w in walks:
+        if "corner" in w:
+            arc = np.asarray(w["corner"]["arc"], np.float64)[:, :2]
+            out.extend((arc[0], arc[-1]))
+        elif "pts" in w:
+            curb, _o = sidewalks.run_geometry(np.asarray(w["pts"], np.float64), w["side"], w["w"],
+                                              w.get("end_n") if sidewalks.V2 else None)
+            out.extend((curb[0, :2], curb[-1, :2]))
+    return out
+
+
+def _back_ends(walks):
+    out = []
+    for w in walks:
+        if "corner" in w:
+            c = w["corner"]
+            rs = c.get("road_sides")
+            if not rs:
+                continue
+            arc = np.asarray(c["arc"], np.float64)
+            outer = np.asarray(c["outer"], np.float64)
+            out.append((rs[0], outer[-1, :2], arc[0, :2]))
+            out.append((rs[1], outer[0, :2], arc[-1, :2]))
+        elif "pts" in w:
+            curb, o = sidewalks.run_geometry(np.asarray(w["pts"], np.float64), w["side"], w["w"],
+                                             w.get("end_n") if sidewalks.V2 else None)
+            b = curb[:, :2] + w["w"] * o
+            out.append(((w["fid"], w["side"]), b[0], curb[0, :2]))
+            out.append(((w["fid"], w["side"]), b[-1], curb[-1, :2]))
+    return out
+
+
+def _gutter_ends(chunks):
+    out = []
+    for ch in chunks:
+        if ch.get("m") == "gutter1":
+            pts = np.asarray(ch["n"], np.float64)[:, :2]
+            out.extend((pts[0], pts[-1]))
+    return out
+
+
+def _near_loose(ends, node, radius=25.0, tol=0.06):
+    near = [q for q in ends if float(np.hypot(*(q - node))) <= radius]
+    bad = []
+    for i, q in enumerate(near):
+        ds = [float(np.hypot(*(q - q2))) for j, q2 in enumerate(near) if j != i]
+        if not ds or min(ds) > tol:
+            bad.append(q.copy())
+    return bad
+
+
+def _corner_pairs(corners, node, radius=25.0):
+    pairs = {}
+    for c in corners:
+        arc = np.asarray(c["arc"], np.float64)
+        if float(np.hypot(*(arc[len(arc) // 2, :2] - node))) > radius:
+            continue
+        rs = c.get("road_sides")
+        if rs:
+            pairs[tuple((str(f), int(s)) for f, s in rs)] = c
+    return pairs
+
+
+def _base_width(corner, key):
+    rs = tuple((str(f), int(s)) for f, s in corner["road_sides"])
+    arc = np.asarray(corner["arc"], np.float64)
+    outer = np.asarray(corner["outer"], np.float64)
+    q = outer[-1, :2] if rs[0] == key else outer[0, :2]
+    a = arc[0, :2] if rs[0] == key else arc[-1, :2]
+    return float(np.hypot(*(q - a)))
+
+
+def _curb_run(walks, fid, side):
+    return [w for w in _runs(walks) if str(w.get("fid")) == str(fid) and int(w["side"]) == int(side)
+            and w["w"] >= roads.SEPARATE_KERB_W - 1e-6]
+
+
+class UsPlacesTest(unittest.TestCase):
+    def _check_common(self, walks, chunks, node, allowed_full=()):
+        self.assertEqual(_near_loose(_curb_ends(walks), node), [], "loose curb end at the junction")
+        self.assertEqual(_near_loose(_gutter_ends(chunks), node, tol=0.06), [], "open gutter gap at the junction")
+        for key, p, c in _back_ends(walks):
+            if float(np.hypot(*(c - node))) > 25.0:
+                continue
+            best = min((float(np.hypot(*(p - p2))) for k2, p2, c2 in _back_ends(walks)
+                        if k2 == key and float(np.hypot(*(c - c2))) < 0.06), default=999.0)
+            if best < 900.0:
+                self.assertLess(best, 0.06, "step between corner slab and run back edge at %r" % (key,))
+
+    def test_place1_brumosa_azafran_full_bare_and_sidewalk_transition(self):
+        _frame, node, walks, _rows, chunks = _build("1", ["13347251", "1597325155", "764080258"],
+                                                    33.88546, -117.77444)
+        for fid in ("13347251", "1597325155", "764080258"):
+            for side in (1, -1):
+                self.assertTrue(_curb_run(walks, fid, side), "no curb on %s side %s" % (fid, side))
+        # the bare Azafran way gets kerb-only, never a full sidewalk slab
+        for w in _runs(walks):
+            if str(w.get("fid")) == "764080258":
+                self.assertTrue(w.get("kerb_only"))
+                self.assertLessEqual(w["w"], roads.SEPARATE_KERB_W + 1e-6)
+        pairs = _corner_pairs(_corners(walks), node)
+        key_fb = (("13347251", -1), ("764080258", -1))
+        key_fb2 = (("764080258", -1), ("13347251", -1))
+        corner = pairs.get(key_fb) or pairs.get(key_fb2)
+        self.assertIsNotNone(corner, "full+bare corner missing at Brumosa x Azafran")
+        self.assertLessEqual(_base_width(corner, ("764080258", -1)), roads.SEPARATE_KERB_W + 0.05)
+        self.assertGreater(_base_width(corner, ("13347251", -1)), 1.5)
+        # Azafran's full and bare pieces on the through side taper without a step
+        has_t = any(("1597325155", 1) in p and ("764080258", 1) in p for p in pairs)
+        self.assertTrue(has_t, "full-to-bare curb transition missing along Azafran")
+        self._check_common(walks, chunks, node)
+
+    def test_place2_brumosa_del_palmar_both_sides_join(self):
+        _frame, node, walks, _rows, chunks = _build("2", ["13347251", "853258899"],
+                                                    33.88791, -117.77374)
+        for side in (1, -1):
+            run = _curb_run(walks, "853258899", side)
+            self.assertTrue(run, "Del Palmar side %s has no curb" % side)
+            self.assertTrue(all(w.get("kerb_only") for w in run))
+            self.assertTrue(all(w["w"] <= roads.SEPARATE_KERB_W + 1e-6 for w in run))
+        pairs = _corner_pairs(_corners(walks), node)
+        inner = pairs.get((("853258899", 1), ("13347251", -1))) or \
+            pairs.get((("13347251", -1), ("853258899", 1)))
+        outer = pairs.get((("853258899", -1), ("13347251", 1))) or \
+            pairs.get((("13347251", 1), ("853258899", -1)))
+        self.assertIsNotNone(inner, "Del Palmar left/separate side corner missing")
+        self.assertIsNotNone(outer, "Del Palmar right/no side corner missing")
+        self.assertLessEqual(_base_width(outer, ("853258899", -1)), roads.SEPARATE_KERB_W + 0.05)
+        self.assertGreater(_base_width(outer, ("13347251", 1)), 1.5)
+        self._check_common(walks, chunks, node)
+
+    def test_place3_camino_ventosa_bare_side_has_no_slab(self):
+        _frame, node, walks, _rows, chunks = _build("3", ["13289894", "13362914"],
+                                                    33.88943, -117.77276)
+        self.assertTrue(_curb_run(walks, "13362914", 1), "Ventosa no-sidewalk side has no bare curb")
+        self.assertTrue(_curb_run(walks, "13362914", -1), "Ventosa sidewalk side has no curb")
+        self.assertTrue(_curb_run(walks, "13289894", 1))
+        self.assertTrue(_curb_run(walks, "13289894", -1))
+        for w in _runs(walks):
+            if str(w.get("fid")) == "13362914" and int(w["side"]) == 1:
+                self.assertTrue(w.get("kerb_only"), "a full slab lies on Ventosa's no-sidewalk side")
+                self.assertLessEqual(w["w"], roads.SEPARATE_KERB_W + 1e-6)
+        pairs = _corner_pairs(_corners(walks), node)
+        fb = pairs.get((("13289894", 1), ("13362914", 1))) or \
+            pairs.get((("13362914", 1), ("13289894", 1)))
+        ff = pairs.get((("13289894", -1), ("13362914", -1))) or \
+            pairs.get((("13362914", -1), ("13289894", -1)))
+        self.assertIsNotNone(fb, "Camino full + Ventosa bare corner missing")
+        self.assertIsNotNone(ff, "Ventosa sidewalk side corner missing")
+        self.assertLessEqual(_base_width(fb, ("13362914", 1)), roads.SEPARATE_KERB_W + 0.05)
+        self._check_common(walks, chunks, node)
+
+    def test_place4_vista_jardin_both_bend_sides_join(self):
+        _frame, node, walks, _rows, chunks = _build("4", ["13292382", "13322699"],
+                                                    33.88428, -117.77224)
+        for fid in ("13292382", "13322699"):
+            for side in (1, -1):
+                self.assertTrue(_curb_run(walks, fid, side), "no curb on %s side %s" % (fid, side))
+        pairs = _corner_pairs(_corners(walks), node)
+        inner = pairs.get((("13322699", -1), ("13292382", 1))) or \
+            pairs.get((("13292382", 1), ("13322699", -1)))
+        outer = pairs.get((("13322699", 1), ("13292382", -1))) or \
+            pairs.get((("13292382", -1), ("13322699", 1)))
+        self.assertIsNotNone(inner, "inner bend corner missing")
+        self.assertIsNotNone(outer, "outer/reflex bend corner missing")
+        self.assertGreater(_base_width(inner, ("13292382", 1)), 1.5)
+        self.assertGreater(_base_width(outer, ("13292382", -1)), 1.5)
+        # inner run curb ends and corner arc ends meet (no offset pieces)
+        for fid, side in (("13292382", 1), ("13322699", -1)):
+            run = _curb_run(walks, fid, side)[0]
+            curb, _o = sidewalks.run_geometry(np.asarray(run["pts"], np.float64), run["side"], run["w"],
+                                              run.get("end_n") if sidewalks.V2 else None)
+            near_i = 0 if np.hypot(*(curb[0, :2] - node)) < np.hypot(*(curb[-1, :2] - node)) else -1
+            q = curb[near_i, :2]
+            arc = np.asarray(inner["arc"], np.float64)
+            self.assertLessEqual(min(float(np.hypot(*(q - arc[0, :2]))),
+                                     float(np.hypot(*(q - arc[-1, :2])))), 0.06,
+                                 "inner run and corner curb are offset")
+        self._check_common(walks, chunks, node)
+
+    def test_per_side_kerb_no_and_flush_leave_that_side_bare(self):
+        from test_roads import FRAME, features, flat
+        for label, attrs in (
+            ("general no", {"osm_sidewalk": np.array(["separate"]), "osm_kerb": np.array(["no"])}),
+            ("general flush", {"osm_sidewalk": np.array(["separate"]), "osm_kerb": np.array(["flush"])}),
+            ("side left no", {"osm_sidewalk": np.array(["separate"]), "osm_kerb_left": np.array(["no"])}),
+            ("side right flush", {"osm_sidewalk": np.array(["separate"]), "osm_kerb_right": np.array(["flush"])}),
+        ):
+            with self.subTest(label=label):
+                f = features([[(10, 60), (110, 60)]], ["residential"])
+                for k, v in attrs.items():
+                    f.attrs[k] = v
+                walks = []
+                chunks = roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool),
+                                          walks=walks, country="US")
+                for side in (1, -1):
+                    tag = attrs.get("osm_kerb")
+                    tag_l = attrs.get("osm_kerb_left")
+                    tag_r = attrs.get("osm_kerb_right")
+                    blocked = (tag is not None and tag[0] in ("no", "flush")) or \
+                        (side == 1 and tag_l is not None and tag_l[0] in ("no", "flush")) or \
+                        (side == -1 and tag_r is not None and tag_r[0] in ("no", "flush"))
+                    runs = [w for w in _runs(walks) if int(w["side"]) == side]
+                    if blocked:
+                        self.assertFalse(runs, "kerb=%s side %s still has a curb/gutter run" % (label, side))
+                    else:
+                        self.assertTrue(runs, "unblocked side %s lost its bare curb" % side)
+                        self.assertTrue(all(w.get("kerb_only") for w in runs))
+                if "osm_kerb" in attrs:
+                    self.assertEqual([c for c in chunks if c.get("m") == "gutter1"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

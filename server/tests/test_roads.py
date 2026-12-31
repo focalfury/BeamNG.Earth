@@ -478,8 +478,8 @@ class BuildTileTest(unittest.TestCase):
                 self.assertTrue(cap)
 
     def test_a_kerb_on_one_street_stops_at_the_corner_outside_australia(self):
-        self._assert_kerbs_stop("US", "id000", ("separate", "no"))
-        self._assert_kerbs_stop("US", "id001", ("no", "separate"))
+        self._assert_kerbs_stop("CA", "id000", ("separate", "no"))
+        self._assert_kerbs_stop("CA", "id001", ("no", "separate"))
 
     def test_a_kerb_on_one_street_stops_at_the_corner_in_australia(self):
         self._assert_kerbs_stop("AU", "id000", ("separate", "separate"), ("", "flush"))

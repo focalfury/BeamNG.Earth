@@ -29,7 +29,7 @@ MODULES = (
     "test_photo_budget",
     "test_plan_neutral", "test_seamprobe", "test_ground_rules", "test_late_areas", "test_cip_pin",
     "test_cliff_selection",
-    "test_prefetch_chain", "test_preload_place", "test_demand", "test_roadwidth", "test_roadcorners",
+    "test_prefetch_chain", "test_preload_place", "test_demand", "test_roadwidth", "test_roadcorners", "test_sidewalks_us",
     "test_sketchfab_assets", "test_subsea_tunnels", "test_tunnels",
     "test_map_screen",
     "test_host_package", "test_carriageway_solver",

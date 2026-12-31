@@ -74,7 +74,7 @@ def _consts(curb_w):
 
 
 def find(roads, has_walk, walk_w, parking_m=0.0, has_parking=lambda spec: False, pavement=False,
-         pavement_bounds=None, left_hand=False, single_lane=None):
+         pavement_bounds=None, left_hand=False, single_lane=None, sides_of=None):
     """Corners, cuts and crosswalks of the junctions among `roads` [(fid, spec, pts (k, 3), lon)].
     has_walk(spec) -> bool; walk_w: sidewalk width. Returns
         corners: [dict(arc (n, 3) curb points, inward (n, 2) unit vectors toward the sidewalk,
@@ -171,6 +171,10 @@ def find(roads, has_walk, walk_w, parking_m=0.0, has_parking=lambda spec: False,
             got = per[id(sp)] = (float(sp.width), float(radii.get(sp.cls, radius)),
                                  float("nan") if w is None else float(w), fl, sides)
         width[i], rad[i], walk[i], flags[i], sides = got
+        if sides_of is not None and not pavement:
+            custom = sides_of(_f, sp)
+            if custom is not None:
+                sides = custom
         for s, (state, fw, key, f) in enumerate(sides):
             fw_state[i, s], fw_width[i, s], fw_key[2 * i + s], walks[2 * i + s] = state, fw, key, f
     keys = sorted({k for k in fw_key if k is not None})

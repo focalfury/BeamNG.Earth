@@ -1392,6 +1392,17 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
 - **Intersections** (`server/junctions.py`). The user found square corners that did not join, and
   no crosswalks or ramps. Overture splits roads at junctions, so a junction is a shared node; its
   branches are sorted by angle.
+  - **US town bare kerbs and per-side joins** (`country == "US"`, `roads._us_kerb_only_sides`). Every paved
+    in-town street in the US classes (`residential`, `living_street`, `unclassified`, `tertiary`, `secondary`,
+    `primary`, and two-way/arterial `trunk`; not medians, links, limited-access roads, rings or service
+    driveways/aisles) gets a 0.30 m bare curb (`CURB_H = 0.15`) and 0.5 m `gutter1` band on each side without
+    an attached sidewalk, respecting `kerb=no`/`flush`. Junctions choose corners by each side's state
+    (`FULL` sidewalk, `BARE` curb, `NONE`): full/full and full/bare corners come from `junctions.find` with
+    per-side widths, bare/bare returns stay with `roadcorners` (extended to sides of streets that have a
+    sidewalk on the opposite side), and a 2-branch end-to-end bend also gets its outer/reflex side joined
+    (and near-straight full/bare continuations tapered). Curb arcs are snapped to the runs' curb/back edges,
+    corner gutters close the gutter ends, and US gutter arcs follow the corner curb. Non-US output is
+    unchanged (AU keeps its first branch, 0.10 m height and gravel-edge suppression).
   - **Curb returns.** Between neighbouring branches with sidewalks meeting at 35-150 degrees, a
     5 m radius arc tangent to both curb lines. Sidewalks and gutters are cut exactly at the tangent
     points (a cross-section square to the road, interpolated, uncapped). A corner piece

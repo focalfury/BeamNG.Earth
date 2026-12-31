@@ -4619,6 +4619,7 @@ SEPARATE_KERB_W = 0.30
 RESIDENTIAL_KERB_CLASSES = {"residential", "living_street"}
 AU_SUBURBAN_KERB_CLASSES = RESIDENTIAL_KERB_CLASSES | {"unclassified"}
 AU_SUBURBAN_KERB_H = 0.10
+US_KERB_CLASSES = {"residential", "living_street", "unclassified", "tertiary", "secondary", "primary"}
 
 
 def _separate_walk_sides(feats, i, default=(), explicit_only=False):
@@ -4663,6 +4664,14 @@ def _au_kerb_only_sides(spec, feats, i, left_hand):
     attached = set(walk_sides(spec, left_hand)) if has_sidewalks(spec) else set()
     if spec.street is not None:
         attached = {side for side, _ in spec.street.walks()}
+    return tuple(side for side in raised_kerb_sides(feats, i) if side not in attached)
+
+
+def _us_kerb_only_sides(spec, feats, i, left_hand):
+    """US town kerbs on every side without an attached sidewalk (kerb=no/flush respected)."""
+    attached = set(walk_sides(spec, left_hand)) if has_sidewalks(spec) else set()
+    if spec.street is not None:
+        attached = {side for side, walk in spec.street.walks() if walk.setback == 0.0}
     return tuple(side for side in raised_kerb_sides(feats, i) if side not in attached)
 
 
@@ -7607,7 +7616,7 @@ def section_lines(ex, feats, i, spec, pts, frame, lon, left_hand, country, ws):
 
 
 def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shift=None, defer_dashes=False, phase=0.,
-           lane_growth=None, kerb_sides=()):
+           lane_growth=None, kerb_sides=(), us_gutter=False):
     """The sidewalk / gutter / marking polylines of one road: [(look dict with m / tl / p, width, pts)].
     pts: its centreline (k, 3) in the anchor frame (a whole ground part: its broken lines' dashes start their cycle at
     its start, so they meet across tiles); lon: its longitude; country: ISO code (markings.style: the country's line
@@ -7631,6 +7640,10 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
             look["h"] = AU_SUBURBAN_KERB_H
         out.append((look, SEPARATE_KERB_W,
                     offset_polyline(pts, side * (wv / 2 + SEPARATE_KERB_W / 2))))
+    if us_gutter:                           # (US town bare kerbs carry a gutter band at the curb line)
+        for side in kerb_sides:
+            out.append(({**GUTTER, "side": side}, GUTTER["w"],
+                        offset_polyline(pts, side * (wv / 2 - GUTTER["w"] / 2))))
     street = getattr(spec, "street", None)
     if street is not None or has_sidewalks(spec):
         layouts = street.walks() if street is not None else ((side, None) for side in walk_sides(spec, left_hand))
@@ -18373,6 +18386,458 @@ def line_through(roads):
 _BOX_ABS = 1e15                 # (_cornered: coordinates whose differences are exact enough and never overflow)
 
 
+def _us_corner_side_keys(corners, jcuts, roads):
+    """Each corner's side keys ((fid, side), (fid, side)) and its matched cuts, for US per-side corner filtering.
+    Uses road_sides where the kernel returned them; otherwise matches the arc's tangent points to the cuts' curb
+    cross-sections (v1 corners carry no road_sides)."""
+    widths = {fid: float(sp.width) for fid, sp, _p, _l in roads}
+    cuts = []                               # (fid, side, P, left(u), half width, cut)
+    for (fid, side), cl in jcuts.items():
+        half = widths.get(fid, 0.0) / 2.0
+        for cut in cl:
+            X, u, t = cut
+            uu = np.asarray(u, np.float64)
+            P = np.asarray(X, np.float64)[:2] + uu * float(t)
+            n = np.array([-uu[1], uu[0]], np.float64)
+            cuts.append((fid, side, P, n, half, cut))
+    out = []
+    for c in corners:
+        if c.get("road_sides"):
+            sides = tuple((fid, int(side)) for fid, side in c["road_sides"])
+            out.append((c, sides, (None, None)))
+            continue
+        arc = np.asarray(c["arc"], np.float64)
+        matched = []
+        for q in (arc[0, :2], arc[-1, :2]):
+            best = None
+            for k, (fid, side, P, n, half, cut) in enumerate(cuts):
+                d = min(float(dnp.hypot(*(q - (P + n * half)))), float(dnp.hypot(*(q - (P - n * half)))))
+                if best is None or d < best[0]:
+                    best = (d, k)
+            if best is None or best[0] > 0.5:
+                matched.append((None, None))
+            else:
+                fid, side, P, n, half, cut = cuts[best[1]]
+                matched.append(((fid, side), cut))
+        sides = (matched[0][0], matched[1][0])
+        out.append((c, sides, (matched[0][1], matched[1][1])))
+    return out
+
+
+def _us_filter_junctions(corners, jcuts, jramps, jlines, crosswalks, roads, us_states, us_town):
+    """US per-side corner filtering: corners only join sides with a curb (FULL or BARE); bare/bare joins on two
+    streets without attached sidewalks stay with roadcorners (their existing 0.30 m return); crosswalks, stop lines,
+    ramps and line cuts are kept only where the old road-level sidewalk rule had them, and ramps only on FULL sides."""
+    by_fid = {fid: sp for fid, sp, _p, _l in roads}
+    info = _us_corner_side_keys(corners, jcuts, roads)
+
+    def state(key):
+        if key is None:
+            return None
+        fid, side = key
+        return us_states.get(fid, {}).get(side)
+
+    kept, drop_cuts = [], []
+    for c, sides, matched in info:
+        sa = state(sides[0]) if sides[0] is not None else None
+        sb = state(sides[1]) if sides[1] is not None else None
+        drop = sa == "NONE" or sb == "NONE"
+        if not drop and sa == "BARE" and sb == "BARE":
+            fa, fb = sides[0][0], sides[1][0]
+            if (fa not in us_town and fb not in us_town) or \
+                    (not has_sidewalks(by_fid[fa]) and not has_sidewalks(by_fid[fb])):
+                drop = True
+        if drop:
+            for cut in matched:
+                if cut is not None:
+                    drop_cuts.append(cut)
+            continue
+        if any(k is not None and k[0] in us_town for k in sides) and sides[0] is not None and sides[1] is not None:
+            c = {**c, "road_sides": sides}
+        kept.append(c)
+    if drop_cuts:
+        for key, cl in list(jcuts.items()):
+            jcuts[key] = [cut for cut in cl if not any(cut is d for d in drop_cuts)]
+            if not jcuts[key]:
+                del jcuts[key]
+    # ramps only on FULL sides of a US town street
+    jramps2 = {}
+    for key, val in jramps.items():
+        fid, side = key
+        if fid not in us_town or us_states.get(fid, {}).get(side) == "FULL":
+            jramps2[key] = val
+    # line cuts only where the old road-level sidewalk rule made a crosswalk
+    jlines2 = {fid: val for fid, val in jlines.items()
+               if fid not in us_town or has_sidewalks(by_fid[fid])}
+    # crosswalks / stop lines: match the midpoint to the nearest road centreline
+    cws2 = []
+    for cw in crosswalks:
+        mid = 0.5 * (np.asarray(cw["a"], np.float64)[:2] + np.asarray(cw["b"], np.float64)[:2])
+        best = None
+        for fid, sp, pts, _l in roads:
+            if len(pts) < 2:
+                continue
+            d = float(_seg_dist_min(np.asarray(pts, np.float64)[:, :2], mid))
+            if best is None or d < best[0]:
+                best = (d, fid)
+        if best is not None and best[1] in us_town and not has_sidewalks(by_fid[best[1]]):
+            continue
+        cws2.append(cw)
+    return kept, jcuts, cws2, jramps2, jlines2
+
+
+def _us_line_x(p, d, q, e):
+    """Intersection of lines p + t d and q + s e (2D), or None when nearly parallel."""
+    det = float(d[0] * e[1] - d[1] * e[0])
+    if abs(det) < 1e-9:
+        return None
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    t = (dx * e[1] - dy * e[0]) / det
+    return np.array([p[0] + t * d[0], p[1] + t * d[1]], np.float64)
+
+
+def _us_bend_outer(roads, seen, us_states, us_town, corners):
+    """Outer (reflex) corner joins for US town two-branch end-to-end bends: [dict(node, sides, corner, fids,
+    widths)]. The junctions kernel gives only the acute inner return; here the two outer curb lines are joined with a
+    mitre and their sidewalk/kerb widths tapered between them."""
+    import junctions as _j
+    _BARE_W = SEPARATE_KERB_W
+    if not us_town:
+        return []
+    rows = {fid: (spec, np.asarray(pts, np.float64)) for fid, spec, pts, _l in roads
+            if fid in us_town and len(pts) >= 2}
+    if len(rows) < 2:
+        return []
+    ends = {}
+    for fid, (spec, pts) in rows.items():
+        for which, idx, prev in ((0, 0, 1), (-1, len(pts) - 1, len(pts) - 2)):
+            ends.setdefault(fid, []).append((which, idx, prev, pts[idx, :2], pts[prev, :2]))
+    out = []
+    seen_pairs = set()
+    for fa in sorted(rows):
+        for fb in sorted(rows):
+            if fa >= fb:
+                continue
+            speca, ptsa = rows[fa]
+            specb, ptsb = rows[fb]
+            for ea in ends[fa]:
+                for eb in ends[fb]:
+                    if float(np.hypot(*(ea[3] - eb[3]))) > 2.0 * _j.NODE_TOL + 0.5:
+                        continue
+                    node = 0.5 * (ea[3] + eb[3])
+                    # each road must have only this one endpoint here (not a loop passing through)
+                    other_pts_a = [q for q in ends[fa] if q is not ea]
+                    other_pts_b = [q for q in ends[fb] if q is not eb]
+                    if any(float(np.hypot(*(q[3] - node))) < 3.0 for q in other_pts_a + other_pts_b):
+                        continue
+                    ua = ea[4] - ea[3]
+                    ub = eb[4] - eb[3]
+                    na = float(np.hypot(*ua))
+                    nb = float(np.hypot(*ub))
+                    if na < 0.2 or nb < 0.2:
+                        continue
+                    ua, ub = ua / na, ub / nb
+                    straight = float(np.dot(-ua, ub)) > math.cos(math.radians(15.0))
+                    if straight:
+                        # a near-straight continuation (OSM ways split at a node): join a FULL + BARE side
+                        # transition with a tapered mitre piece; same-state sides keep their runs / join_walk_ends
+                        qd = {}
+                        for f, e in ((fa, ea), (fb, eb)):
+                            spec = rows[f][0]
+                            pts = rows[f][1]
+                            idx = e[1]
+                            for sd in (1, -1):
+                                poly = offset_polyline(pts, sd * spec.width / 2.0)
+                                Q = poly[idx, :2]
+                                d = (poly[-2, :2] - poly[-1, :2]) if idx == len(pts) - 1 else \
+                                    (poly[1, :2] - poly[0, :2])
+                                ln = float(np.hypot(*d))
+                                d = d / ln if ln > 1e-9 else -e[4] + e[3]
+                                nrm = (Q - pts[idx, :2]) / (spec.width / 2.0)
+                                w = float(spec.walk) if us_states[f][sd] == "FULL" else \
+                                    _BARE_W if us_states[f][sd] == "BARE" else 0.0
+                                qd[(f, sd)] = dict(fid=f, side=int(sd), Q=Q, d=d, n=nrm, w=w,
+                                                   z=float(pts[idx, 2]), spec=spec)
+                        used_sides = set()
+                        for cc in corners:
+                            rs2 = cc.get("road_sides")
+                            if not rs2:
+                                continue
+                            mid2 = np.asarray(cc["arc"], np.float64)[len(cc["arc"]) // 2, :2]
+                            if float(np.hypot(*(mid2 - node))) <= 30.0:
+                                used_sides.update((a, int(b)) for a, b in rs2)
+                        for sa in (1, -1):
+                            A0 = qd[(fa, sa)]
+                            sb = max((1, -1), key=lambda sv: float(np.dot(A0["n"], qd[(fb, sv)]["n"])))
+                            B0 = qd[(fb, sb)]
+                            if (fa, sa) in used_sides or (fb, sb) in used_sides:
+                                continue                # this side ends at a junction corner, not straight through
+                            if A0["w"] <= 0.0 or B0["w"] <= 0.0:
+                                continue
+                            if (A0["w"] > _BARE_W + 1e-6) == (B0["w"] > _BARE_W + 1e-6):
+                                continue                # only a FULL/BARE transition piece
+                            key2 = (fa, sb, sa, tuple(np.round(node, 2)))
+                            if key2 in seen_pairs:
+                                continue
+                            seen_pairs.add(key2)
+                            A, B = A0, B0
+                            midAB = 0.5 * (A["Q"] + B["Q"])
+                            M = _us_line_x(A["Q"], A["d"], B["Q"], B["d"])
+                            if M is None or float(np.hypot(*(M - midAB))) > max(2.0 * max(A["w"], B["w"]) + 2.0, 8.0):
+                                M = midAB
+                            nm = A["n"] + B["n"]
+                            ln = float(np.hypot(*nm))
+                            nm = nm / ln if ln > 1e-6 else np.array([-A["d"][1], A["d"][0]], np.float64)
+                            zm = 0.5 * (A["z"] + B["z"])
+                            eA = A["Q"] + A["n"] * A["w"]
+                            eB = B["Q"] + B["n"] * B["w"]
+                            O = _us_line_x(eA, A["d"], eB, B["d"])
+                            if O is None or float(np.hypot(*(O - M))) > max(4.0 * max(A["w"], B["w"]), 8.0):
+                                O = 0.5 * (eA + eB)
+                            arc = np.array([[A["Q"][0], A["Q"][1], A["z"]],
+                                            [M[0], M[1], zm],
+                                            [B["Q"][0], B["Q"][1], B["z"]]], np.float64)
+                            inward = np.array([A["n"], nm, B["n"]], np.float64)
+                            outer_pts = [(float(eB[0]), float(eB[1]), B["z"]),
+                                         (float(O[0]), float(O[1]), zm),
+                                         (float(eA[0]), float(eA[1]), A["z"])]
+                            corner = {"arc": arc, "inward": inward, "outer": outer_pts, "fill": None,
+                                      "road_sides": ((A["fid"], A["side"]), (B["fid"], B["side"]))}
+                            out.append({"node": node, "sides": ((A["fid"], A["side"]), (B["fid"], B["side"])),
+                                        "corner": corner, "bare": False, "fids": (A["fid"], B["fid"]),
+                                        "specs": (A["spec"], B["spec"])})
+                        continue
+                    others = False
+                    for fc, (specc, ptsc) in rows.items():
+                        if fc in (fa, fb):
+                            continue
+                        if len(ptsc) >= 2 and float(np.min(np.hypot(*(ptsc[:, :2] - node).T))) < 2.0 * _j.NODE_TOL + 0.5:
+                            others = True
+                            break
+                    if others:
+                        continue
+                    key = (fa, fb, tuple(np.round(node, 2)))
+                    if key in seen_pairs:
+                        continue
+                    # geometry left-of-travel side for road a arriving, road b leaving
+                    lin_a = 1 if ea[0] == -1 else -1
+                    lout_b = -1 if eb[0] == -1 else 1
+                    cr = float((-ua[0]) * ub[1] - (-ua[1]) * ub[0])
+                    if cr > 0:
+                        inner = ((fa, lin_a), (fb, lout_b))
+                    else:
+                        inner = ((fa, -lin_a), (fb, -lout_b))
+                    # prefer the kernel's own inner corner side pair when present near this node
+                    for c in corners:
+                        rs = c.get("road_sides")
+                        if not rs or {rs[0][0], rs[1][0]} != {fa, fb}:
+                            continue
+                        mid = np.asarray(c["arc"], np.float64)[len(c["arc"]) // 2, :2]
+                        if float(np.hypot(*(mid - node))) > 30.0:
+                            continue
+                        inner = ((rs[0][0], int(rs[0][1])), (rs[1][0], int(rs[1][1])))
+                        break
+                    outer = ((inner[0][0], -inner[0][1]), (inner[1][0], -inner[1][1]))
+                    st_a = us_states.get(fa, {}).get(outer[0][1]) if outer[0][0] == fa else \
+                        us_states.get(fa, {}).get(outer[1][1])
+                    st_b = us_states.get(fb, {}).get(outer[0][1]) if outer[0][0] == fb else \
+                        us_states.get(fb, {}).get(outer[1][1])
+                    if st_a not in ("FULL", "BARE") or st_b not in ("FULL", "BARE"):
+                        continue
+                    seen_pairs.add(key)
+                    # per-road outer side geometry
+                    qkeys = []
+                    for key2 in outer:
+                        f, sd = key2
+                        spec, pts = rows[f]
+                        e = ea if f == fa else eb
+                        idx = e[1]
+                        poly = offset_polyline(pts, sd * spec.width / 2.0)
+                        Q = poly[idx, :2]
+                        # outward from node along road
+                        if idx == len(pts) - 1:
+                            d = poly[-2, :2] - poly[-1, :2]
+                        else:
+                            d = poly[1, :2] - poly[0, :2]
+                        ln = float(np.hypot(*d))
+                        if ln < 1e-6:
+                            d = e[4] - e[3]
+                            ln = float(np.hypot(*d))
+                        nrm = (Q - pts[idx, :2]) / (spec.width / 2.0)
+                        w = float(spec.walk) if us_states[f][sd] == "FULL" else _BARE_W
+                        qkeys.append(dict(fid=f, side=int(sd), Q=Q, d=d / ln, n=nrm, w=w, z=float(pts[idx, 2]),
+                                          spec=spec))
+                    A, B = qkeys
+                    M = _us_line_x(A["Q"], A["d"], B["Q"], B["d"])
+                    if M is None or float(np.hypot(*(M - node))) > 60.0:
+                        M = 0.5 * (A["Q"] + B["Q"])
+                    nm = A["n"] + B["n"]
+                    ln = float(np.hypot(*nm))
+                    nm = nm / ln if ln > 1e-6 else np.array([-A["d"][1], A["d"][0]], np.float64)
+                    zm = 0.5 * (A["z"] + B["z"])
+                    eA = A["Q"] + A["n"] * A["w"]
+                    eB = B["Q"] + B["n"] * B["w"]
+                    O = _us_line_x(eA, A["d"], eB, B["d"])
+                    if O is None or float(np.hypot(*(O - M))) > max(4.0 * max(A["w"], B["w"]), 8.0):
+                        O = M + nm * (0.5 * (A["w"] + B["w"]))
+                    arc = np.array([[A["Q"][0], A["Q"][1], A["z"]],
+                                    [M[0], M[1], zm],
+                                    [B["Q"][0], B["Q"][1], B["z"]]], np.float64)
+                    inward = np.array([A["n"], nm, B["n"]], np.float64)
+                    outer_pts = [(float(eB[0]), float(eB[1]), B["z"]),
+                                 (float(O[0]), float(O[1]), zm),
+                                 (float(eA[0]), float(eA[1]), A["z"])]
+                    corner = {"arc": arc, "inward": inward, "outer": outer_pts, "fill": None,
+                              "road_sides": ((A["fid"], A["side"]), (B["fid"], B["side"]))}
+                    out.append({"node": node, "sides": ((A["fid"], A["side"]), (B["fid"], B["side"])),
+                                "corner": corner, "bare": max(A["w"], B["w"]) <= _BARE_W + 1e-9,
+                                "fids": (A["fid"], B["fid"]), "specs": (A["spec"], B["spec"])})
+    return out
+
+
+def _us_project_line(line, q):
+    """(s along line, closest point index/fraction) of point q (2D) on polyline line (k, 2/3)."""
+    xy = np.asarray(line, np.float64)[:, :2]
+    d = xy[1:] - xy[:-1]
+    L2 = np.maximum(np.sum(d * d, axis=1), 1e-12)
+    t = np.clip(np.sum((q[None] - xy[:-1]) * d, axis=1) / L2, 0.0, 1.0)
+    pts = xy[:-1] + t[:, None] * d
+    dist = np.hypot(pts[:, 0] - q[0], pts[:, 1] - q[1])
+    k = int(np.argmin(dist))
+    seg = np.hypot(*d.T)
+    s = float(np.sum(seg[:k]) + t[k] * seg[k])
+    return s, float(dist[k])
+
+
+def _us_line_at(line, s):
+    """(k, 2/3) point on polyline line at arclength s."""
+    p = np.asarray(line, np.float64)
+    seg = np.hypot(*np.diff(p[:, :2], axis=0).T)
+    cum = np.r_[0.0, np.cumsum(seg)]
+    s = float(np.clip(s, 0.0, cum[-1]))
+    i = int(np.searchsorted(cum, s, side="right") - 1)
+    i = max(0, min(i, len(p) - 2))
+    L = seg[i]
+    f = 0.0 if L <= 0 else (s - cum[i]) / L
+    return p[i] + f * (p[i + 1] - p[i])
+
+
+def _us_extend_to_bend(run, full_line, nodes):
+    """Extend a run/line piece near one of `nodes` along its full polyline to the road end (node cross-section): the
+    blocked cut is undone for a US bend outer side so the corner joins it exactly. Returns (run, at_start, at_end)."""
+    p = np.asarray(run, np.float64)
+    full = np.asarray(full_line, np.float64)
+    if len(p) < 2 or len(full) < 2 or not nodes:
+        return run, False, False
+    at_start = at_end = False
+    seg = np.hypot(*np.diff(full[:, :2], axis=0).T)
+    total = float(np.sum(seg))
+    for X in nodes:
+        d0 = float(np.hypot(*(full[0, :2] - X)))
+        d1 = float(np.hypot(*(full[-1, :2] - X)))
+        end_idx = 0 if d0 <= d1 else -1
+        Q = full[end_idx, :2]
+        s_end = 0.0 if end_idx == 0 else total
+        for which in (0, -1):
+            e = p[which, :2]
+            if float(np.hypot(*(e - Q))) > 20.0 and float(np.hypot(*(e - X))) > 20.0:
+                continue
+            other = p[-1 if which == 0 else 0, :2]
+            if float(np.hypot(*(other - Q))) < float(np.hypot(*(e - Q))) - 0.2:
+                continue
+            s_q, dist = _us_project_line(full, e)
+            if abs(s_q - s_end) < 0.05:
+                if which == 0:
+                    at_start = True
+                else:
+                    at_end = True
+                continue
+            # points from e toward the road end along the full line
+            ext = []
+            ep = p[which] if p.shape[1] == full.shape[1] else np.r_[e, 0.0][:full.shape[1]]
+            if s_end > s_q:
+                ext.append(ep)
+                for j in range(len(full)):
+                    sj = float(np.sum(seg[:j]))
+                    if sj > s_q + 1e-6 and sj < s_end - 1e-6:
+                        ext.append(full[j])
+                ext.append(full[-1])
+            else:
+                ext.append(ep)
+                for j in range(len(full) - 1, -1, -1):
+                    sj = float(np.sum(seg[:j]))
+                    if sj < s_q - 1e-6 and sj > s_end + 1e-6:
+                        ext.append(full[j])
+                ext.append(full[0])
+            ext = np.asarray(ext, np.float64)
+            if len(ext) >= 2:
+                if which == -1:
+                    p = np.vstack([p, ext[1:]]) if float(np.hypot(*(p[-1, :2] - ext[0, :2]))) < 1e-6 else np.vstack([p, ext])
+                    at_end = True
+                else:
+                    p = np.vstack([ext[::-1], p[1:]]) if float(np.hypot(*(p[0, :2] - ext[0, :2]))) < 1e-6 else np.vstack([ext[::-1], p])
+                    at_start = True
+    return p, at_start, at_end
+
+
+def _us_snap_corners(corners, runs):
+    """Snap US changed corners' curb arc ends and outer slab ends to the adjacent runs' curb/back ends (v1 and v2):
+    the kernel arc's chord-direction tangent can sit up to ~1 m off a curved road's actual run curb at the cut."""
+    import sidewalks as _s
+    import fast
+    runs_by = {}
+    for rn in runs:
+        if rn.get("mapped") or rn.get("median") or len(rn.get("pts", ())) < 2:
+            continue
+        runs_by.setdefault((rn["fid"], rn["side"]), []).append(rn)
+    for c in corners:
+        rs = c.get("road_sides")
+        if not rs:
+            continue
+        arc = np.asarray(c["arc"], np.float64).copy()
+        inward = np.asarray(c["inward"], np.float64).copy()
+        outer_old = [list(q) for q in c["outer"]]
+        outer = [list(q) for q in outer_old]
+        changed = False
+        for i, key in zip((0, -1), rs):
+            best = None
+            for rn in runs_by.get((key[0], key[1]), ()):
+                curb, out = _s.run_geometry(np.asarray(rn["pts"], np.float64), rn["side"], rn["w"])
+                for end_i, flag_i in ((0, 0), (-1, 1)):
+                    if not rn["j"][flag_i]:
+                        continue
+                    q = curb[end_i, :2]
+                    d = float(np.hypot(*(q - arc[i, :2])))
+                    if best is None or d < best[0]:
+                        best = (d, q, out[end_i], float(rn["w"]))
+            if best is None or best[0] > 12.0:
+                continue
+            _d, q, n, w = best
+            try:
+                arc2, fitted = fast._ef.sidewalk_join_run(np.ascontiguousarray(arc), 0., 1., (i == 0, i == -1),
+                                                         [(q, n)])
+                arc = np.asarray(arc2, np.float64)
+            except Exception:
+                fitted = [None, None]
+            arc[i, :2] = q
+            inward[i] = np.asarray(fitted[i], np.float64) if fitted[i] is not None else n
+            oi = 0 if i == -1 else -1
+            z = outer[oi][2] if len(outer[oi]) >= 3 else float(arc[i, 2])
+            outer[oi] = [float(q[0] + n[0] * w), float(q[1] + n[1] * w), z]
+            changed = True
+        if not changed:
+            continue
+        if len(outer) == 3:
+            mid_old = np.asarray(outer_old[1][:2], np.float64)
+            d0 = mid_old - np.asarray(outer_old[0][:2], np.float64)
+            d2 = mid_old - np.asarray(outer_old[2][:2], np.float64)
+            M = _us_line_x(outer[0][:2], d0, outer[2][:2], d2)
+            if M is None or float(np.hypot(*(M - np.asarray(outer[1][:2], np.float64)))) > 12.0:
+                M = 0.5 * (np.asarray(outer[0][:2], np.float64) + np.asarray(outer[2][:2], np.float64))
+            outer[1] = [float(M[0]), float(M[1]), outer_old[1][2] if len(outer_old[1]) >= 3 else outer[1][2]]
+        c["arc"], c["inward"], c["outer"] = arc, inward, outer
+
+
 def _cornered(jcuts, roads):
     """The road pairs (fid, f2) whose sidewalks meet at a curb return: a junction cut of fid's (jcuts {(fid, side):
     [(node xy, u, t)]}) within 1 m of a point of another road f2's centre line (roads [(fid, spec, pts, lon)]), added
@@ -18719,9 +19184,83 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                                 # de_signs: build_tile's signs are PR #505's sign meshes)
                 de_signs = [s for f in cells if f is not None for s in railtags.sign_nodes(f)]
                 de_ctx = designs.context(frame, cells, de_routes, priority, de_signs, towns=de_towns)
+    jinternal = set()                       # (filled by junctions.find below; roads inside a junction get no kerbs)
+    kerbs_by_road = {}
+    circle_profiles = {}
+    us_town = set()                         # US town streets using the per-side FULL / BARE / NONE corner state
+    us_states = {}                          # fid -> {side: "FULL" | "BARE" | "NONE"}
+    for fid, spec, _, _ in roads:
+        if fid not in seen or fid in jinternal:
+            continue
+        f, i = seen[fid][:2]
+        suburban = spec.urban and spec.kind == "paved" and not has_median(spec)
+        us_street = (line_country == "US" and suburban and not spec.link and not limited_access(spec)
+                     and not is_ring(f, i)
+                     and (spec.cls in US_KERB_CLASSES
+                          or (spec.cls == "trunk" and (not spec.oneway or _arterial(spec)))))
+        if line_country == "AU" and suburban and spec.cls in AU_SUBURBAN_KERB_CLASSES:
+            kerbs_by_road[fid] = _au_kerb_only_sides(spec, f, i, left_hand)
+        elif us_street:
+            kerbs_by_road[fid] = _us_kerb_only_sides(spec, f, i, left_hand)
+            us_town.add(fid)
+        elif spec.cls in RESIDENTIAL_KERB_CLASSES:
+            kerbs_by_road[fid] = tuple(side for side in _separate_walk_sides(f, i)[1]
+                                       if side in raised_kerb_sides(f, i))
+        allowed = raised_kerb_sides(f, i)
+        attached = set(walk_sides(spec, left_hand)) if has_sidewalks(spec) else set()
+        if spec.street is not None:
+            attached = {side for side, _ in spec.street.walks()}
+        australian = line_country == "AU" and suburban and spec.cls in AU_SUBURBAN_KERB_CLASSES
+        sides = tuple(side for side in allowed if side in attached or side in kerbs_by_road.get(fid, ()))
+        circle_profiles[fid] = (sides, AU_SUBURBAN_KERB_H if australian else None)
+        if fid in us_town:
+            bare = set(kerbs_by_road.get(fid, ()))
+            us_states[fid] = {side: ("FULL" if side in attached else "BARE" if side in bare else "NONE")
+                              for side in (1, -1)}
+    us_bare = {(fid, side) for fid, st in us_states.items() for side, v in st.items() if v == "BARE"}
+    us_spec_walk = {}                       # id(spec) -> bool: US town roads' any curb side (FULL or BARE)
+    for fid in us_town:
+        if fid in seen:
+            us_spec_walk[id(seen[fid][2])] = any(v != "NONE" for v in us_states[fid].values())
+
+    def _us_has_walk(sp):
+        v = us_spec_walk.get(id(sp))
+        return has_sidewalks(sp) if v is None else v
+
+    def _us_sides_of(fid, sp):
+        st = us_states.get(fid)
+        if st is None:
+            return None
+        out = []
+        for side in (1, -1):
+            v = st[side]
+            out.append((2, SEPARATE_KERB_W, None, None) if v == "BARE" else
+                       (1, 0.0, None, None) if v == "NONE" else (0, 0.0, None, None))
+        return out
+
     corners, jcuts, crosswalks, jramps, jlines, jinternal = ({}, {}, [], {}, {}, set()) if walks is None else \
-        junctions.find(roads, has_sidewalks, None, left_hand=left_hand,
-                       single_lane=_single_lane_fn(line_country, roads[0][3] if roads else None))
+        junctions.find(roads, _us_has_walk if line_country == "US" and us_states else has_sidewalks, None,
+                       left_hand=left_hand,
+                       single_lane=_single_lane_fn(line_country, roads[0][3] if roads else None),
+                       sides_of=_us_sides_of if line_country == "US" and us_states else None)
+    if walks is not None and line_country == "US" and us_states:
+        corners, jcuts, crosswalks, jramps, jlines = _us_filter_junctions(
+            corners, jcuts, jramps, jlines, crosswalks, roads, us_states, us_town)
+    outer_bends = []
+    outer_bend_ctx = {}
+    if walks is not None and line_country == "US" and us_states:
+        outer_bends = _us_bend_outer(roads, seen, us_states, us_town, corners)
+        for b in outer_bends:
+            for key in b["sides"]:
+                outer_bend_ctx.setdefault(key, []).append(b["node"])
+    us_gutter_corners = []
+    us_snap_corners = []
+    if walks is not None and line_country == "US" and us_states:
+        for c in corners:
+            if c.get("road_sides"):
+                us_snap_corners.append(c)
+        for b in outer_bends:
+            us_snap_corners.append(b["corner"])
     teeth = []                                  # Sweden's give-way lines (markings.give_way_lines), M16's squares;
                                                 # Germany's Wartelinie (markings.wait_lines)
     zebras = []                                 # ... and its crossings, which a road's lines stop at (secrossings.place)
@@ -18864,8 +19403,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     if walks is not None:
         cornered = _cornered(jcuts, roads)
         corner_ctx = None
-        return_corners = corners
-        for c in corners:                       # each corner / crosswalk made by the tile it is in
+        bend_corners = [b["corner"] for b in outer_bends]
+        return_corners = list(corners) + bend_corners
+        for c in list(corners) + bend_corners:  # each corner / crosswalk made by the tile it is in
             p = c["arc"][len(c["arc"]) // 2]
             if isl and islands.in_island(isl, p[:2]):
                 continue                        # a curb return inside a loop: its island has its own curb
@@ -18884,6 +19424,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                     c["roll_ends"] = corner_rolls(c["arc"], *corner_ctx)
                 walks.append({"corner": c, **({"surface": style.surface, "height": style.height, "europe": True}
                                                if style is not None else {})})
+                if line_country == "US" and us_states:
+                    us_gutter_corners.append(c)
                 fill_look = _corner_look(p, roads)
                 for fill in ([] if ROADS_IN_GROUND else ([c["fill"]] if c["fill"] is not None else []) + c.get("fills", [])):
                     chunks.append({"m": fill_look["m"], "w": 0.0, "tl": fill_look["tl"], "p": fill_look["p"],
@@ -18944,25 +19486,6 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                   if sp.kind == "paved" and _rule_value(f.rules.get("subclass"), i) == "parking_aisle"}
     # nor along a mapped paved driveway, nor round the corners of its mouth
     no_edge = lot_aisles | {fid for fid, (f, i, sp) in seen.items() if is_driveway(f, i, sp)}
-    kerbs_by_road = {}
-    circle_profiles = {}
-    for fid, spec, _, _ in roads:
-        if fid not in seen or fid in jinternal:
-            continue
-        f, i = seen[fid][:2]
-        suburban = spec.urban and spec.kind == "paved" and not has_median(spec)
-        if line_country == "AU" and suburban and spec.cls in AU_SUBURBAN_KERB_CLASSES:
-            kerbs_by_road[fid] = _au_kerb_only_sides(spec, f, i, left_hand)
-        elif spec.cls in RESIDENTIAL_KERB_CLASSES:
-            kerbs_by_road[fid] = tuple(side for side in _separate_walk_sides(f, i)[1]
-                                       if side in raised_kerb_sides(f, i))
-        allowed = raised_kerb_sides(f, i)
-        attached = set(walk_sides(spec, left_hand)) if has_sidewalks(spec) else set()
-        if spec.street is not None:
-            attached = {side for side, _ in spec.street.walks()}
-        australian = line_country == "AU" and suburban and spec.cls in AU_SUBURBAN_KERB_CLASSES
-        sides = tuple(side for side in allowed if side in attached or side in kerbs_by_road.get(fid, ()))
-        circle_profiles[fid] = (sides, AU_SUBURBAN_KERB_H if australian else None)
     kerbed = {(fid, side) for fid, sides in kerbs_by_road.items() for side in sides
               if (fid, side) not in inner} if walks is not None else set()
     au_kerb_sides = kerbed if line_country == "AU" else set()       # (no gravel edge decal along these)
@@ -18974,7 +19497,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     corner_chunks, corner_cuts = roadcorners.tile(
         roads, box, not ROADS_IN_GROUND, line_country, left_hand,
         rings={fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}, no_decal=no_edge, exact=wexact,
-        kerb_sides=au_kerb_sides, kerb_corners=kerb_corners if kerbed else None)
+        kerb_sides=au_kerb_sides, kerb_corners=kerb_corners if kerbed else None,
+        bare_sides=us_bare if line_country == "US" and us_bare else None)
     chunks.extend(corner_chunks)
     # a bare kerb ends at the arc of each rounded corner of its road (it ran on across the corner's asphalt), and goes
     # round it where the other road's side has one too; kerb_ends: where it stops with nothing to join
@@ -19000,6 +19524,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             corner = {"arc": arc.copy(), "inward": normals, "outer": back[::-1].tolist(), "road_sides": sides}
             walks.append({"corner": corner, "kerb_only": True, "w": SEPARATE_KERB_W,
                           **({"h": AU_SUBURBAN_KERB_H} if line_country == "AU" else {})})     # (as extras' runs)
+            if line_country == "US" and us_states:
+                us_gutter_corners.append(corner)
     import drivefeat
     driveway_ids = {fid for fid, (f, i, spec) in seen.items() if is_driveway(f, i, spec)}
     circle_cuts = []
@@ -19063,6 +19589,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         ring_hw = tr.half + np.where(ring_m, islands.ENTRY_CLEAR_M, 0.0)
         decal_far = tr.half + (EDGE_DECAL["w"] + EDGE_DECAL_GAP_M)
         all_m = np.ones(len(roads), bool)
+    gutter_keys = {}                            # id(gutter chunk) -> (fid, side) for US corner-gutter healing
     grassy, leaves = set(), {}                  # ((fid, side) of a rural road whose edge is grass, the fallen leaves
     if wear and cover_fn is not None and roads:  # along its edges: roadwear.verges)
         import roadwear
@@ -19088,7 +19615,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         phase = lanesections.phase(*seen[fid][:2]) if fid in seen else 0.
         kerb_sides = kerbs_by_road.get(fid, ())
         ex = extras(spec, pts, lon, left_hand, line_country, lane_tags(*seen[fid][:2]) if fid in seen else None, ws,
-                    sh, defer_dashes=True, phase=phase, kerb_sides=kerb_sides
+                    sh, defer_dashes=True, phase=phase, kerb_sides=kerb_sides, us_gutter=fid in us_town
                     ) if fid not in jinternal or fid in whole else []    # inside a junction: none
         if fid in jinternal:                    # (a through road's piece between two close junctions: its lines only)
             ex = [e for e in ex if e[0].get("kind")]
@@ -19195,6 +19722,10 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                 continue
                             at_j0 = j0 and dnp.hypot(*(run[0, :2] - cpiece[0, :2])) < 0.6
                             at_j1 = j1 and dnp.hypot(*(run[-1, :2] - cpiece[-1, :2])) < 0.6
+                            if outer_bend_ctx and (fid, side) in outer_bend_ctx:
+                                run, _bs, _be = _us_extend_to_bend(run, line, outer_bend_ctx[(fid, side)])
+                                at_j0 = at_j0 or _bs
+                                at_j1 = at_j1 or _be
                             runs_near.append({"pts": run, "side": side, "w": w, "fid": fid, "j": (at_j0, at_j1),
                                               "median": bool(look.get("median")),
                                               "open": (not _on_box(run[0], near), not _on_box(run[-1], near)),
@@ -19203,6 +19734,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 continue
             if walks is not None and gutter:     # gutters end where their curb turns
                 gcuts = jcuts.get((fid, side), []) + flare_cuts.get((fid, side), [])
+                if line_country == "US" and side in kerbs_by_road.get(fid, ()):
+                    gcuts = gcuts + kerb_cuts.get((fid, side), [])
                 pieces = [cp for p in clip_polyline(line, *box) for cp, _ in junctions.apply_cuts(p, gcuts)]
             elif walks is not None and jlines.get(fid):             # markings stop at the crosswalks
                 pieces = [cp for p in clip_polyline(line, *box) for cp, _ in junctions.apply_cuts(p, jlines[fid])]
@@ -19236,9 +19769,17 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 if french_paint:              # (PR #505: French paint keeps its short blocks, cut at its own continuations)
                     keep_m, lines_by = .02, paint_blockers
                 for run in cut_outside(piece, wb if walk else lines_by, 0.5 if walk or look.get("dash") else 2.0, keep_m):
-                    for c in split(densify(simplify(run))):
-                        if len(c) >= 2:
-                            chunks.append(_chunk(look, w, c))
+                    runs_piece = [run]
+                    if outer_bend_ctx and gutter and (fid, side) in outer_bend_ctx:
+                        run, _bs, _be = _us_extend_to_bend(run, line, outer_bend_ctx[(fid, side)])
+                        runs_piece = clip_polyline(run, *box)
+                    for rr in runs_piece:
+                        for c in split(densify(simplify(rr))):
+                            if len(c) >= 2:
+                                ch = _chunk(look, w, c)
+                                if gutter:
+                                    gutter_keys[id(ch)] = (str(fid), int(side) if side is not None else None)
+                                chunks.append(ch)
     if wear and roads:                          # road wear (roadwear.py): pieces of the road mesh, cut at the other
         import roadwear                         # carriageways but a road's straight continuation and a ramp's merge
         spec_of = {f: sp for f, sp, _, _ in roads}
@@ -19256,6 +19797,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             exclude=lambda a, b: ((a, b) in straight or rampmerges.related(a, b, merge_layouts)
                                   or rampmerges.continuation(a, spec_of[a], b, spec_of[b], paint_joins))))
     if walks is not None:
+        if line_country == "US" and us_snap_corners:
+            _us_snap_corners(us_snap_corners, runs_near)
         runs_near = join_walk_ends(runs_near, list(walk_cuts) + rail_cuts + circle_cuts  # (a cut's gap stays open: a driveway, a railway)
                                    + [(mapped[:, :2], 2.9) for _, mapped, _ in mapped_walks],
                                    *((tr, ring_m) if roads else ()))
@@ -19370,6 +19913,61 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                         walks[-1]["marks"] = fast._ef.town_marks(wear_lines[fid], curb, str(fid), side)
                 if not rn.get("median") and not detached:
                     walks[-1]["drain_ends"] = (caps[0] or at_j0, caps[1] or at_j1)
+        if line_country == "US" and us_gutter_corners:
+            added = set()
+            for c in us_gutter_corners:
+                arc = np.asarray(c["arc"], np.float64)
+                inward = np.asarray(c["inward"], np.float64)
+                if len(arc) < 2 or len(inward) != len(arc):
+                    continue
+                line = arc.copy()
+                line[:, :2] = arc[:, :2] - inward[:, :2] * (GUTTER["w"] / 2.0)
+                for piece in clip_polyline(line, *box):
+                    for ch in split(densify(piece)):
+                        if len(ch) >= 2:
+                            chunk = _chunk(GUTTER, GUTTER["w"], ch)
+                            chunks.append(chunk)
+                            added.add(id(chunk))
+            # close any small gap between a straight gutter's jcut end and the corner arc's gutter end
+            used = set()
+            for c in us_gutter_corners:
+                arc = np.asarray(c["arc"], np.float64)
+                inward = np.asarray(c["inward"], np.float64)
+                rs = c.get("road_sides")
+                if len(arc) < 2 or len(inward) != len(arc):
+                    continue
+                for i in (0, -1):
+                    target = arc[i, :2] - inward[i, :2] * (GUTTER["w"] / 2.0)
+                    want = None
+                    if rs:
+                        k_ = rs[0] if i == 0 else rs[1]
+                        want = (str(k_[0]), int(k_[1]))
+                    best = None
+                    for ch in chunks:
+                        if ch.get("m") != GUTTER["m"] or id(ch) in added or id(ch) in used:
+                            continue
+                        if want is not None and gutter_keys.get(id(ch)) != want:
+                            continue
+                        npts = np.asarray(ch["n"], np.float64)
+                        if len(npts) < 2:
+                            continue
+                        for end_i in (0, -1):
+                            q = npts[end_i, :2]
+                            d = float(np.hypot(*(q - target)))
+                            if d < 5.0 and (best is None or d < best[0]):
+                                best = (d, ch, end_i)
+                    if best is None or best[0] < 0.005:
+                        continue
+                    _d, ch, end_i = best
+                    used.add(id(ch))
+                    pts = [list(map(float, q)) for q in ch["n"]]
+                    tp = [round(float(target[0]), 3), round(float(target[1]), 3),
+                          pts[end_i][2] if len(pts[end_i]) >= 3 else 0.0]
+                    if end_i == -1:
+                        pts.append(tp)
+                    else:
+                        pts.insert(0, tp)
+                    ch["n"] = pts
         if walks is not None and pole_profile is not None:
             import poleprofiles
             european = poleprofiles.europe_selector(pole_profile, frame)

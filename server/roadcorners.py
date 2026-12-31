@@ -69,13 +69,13 @@ NEAR_CELL_M = 140.0     # m: the roads within this of a road that gets corners a
                         # branches, the carriageways tested within 60 m, a traffic island's loop of <= 400 m round)
 
 
-def relevant(rows, rings=(), ground=False):
+def relevant(rows, rings=(), ground=False, candidate=None):
     """The indices of rows [(fid, spec, pts, lon)] that can matter to a corner: every road with a point within about
     NEAR_CELL_M of a road that gets corners (a 140 m grid's 3 x 3 cells round its points every 70 m). A town's
     junctions of streets with sidewalks are left out at once (junctions.find's Python loops over them were most of its
     cost); the corners of the rest come out the same."""
     import roads
-    ok = _candidate(rings, ground)
+    ok = _candidate(rings, ground) if candidate is None else candidate
     if ground:      # (the grading's: only round roads with a narrow flat shoulder, _low)
         cand = [k for k, (fid, sp, _p, _l) in enumerate(rows) if ok(fid, sp) and _low(sp)]
     else:
@@ -98,21 +98,29 @@ def relevant(rows, rings=(), ground=False):
     return np.flatnonzero(is_cand | np.bincount(owner, weights=hit, minlength=len(rows)).astype(bool)).tolist()
 
 
-def find(rows, bounds=None, rings=(), ground=False):
+def find(rows, bounds=None, rings=(), ground=False, bare_sides=None):
     """The curbless corners of rows [(fid, spec, pts (k, 3), lon)] (junctions.find's corner dicts with road_sides and
     edge_cuts): paved roads, neither with sidewalks; none on a roundabout ring (rings: their fids, roads.is_ring) or
     facing a traffic island (islands.find), none in a merge's gore. bounds: only the corners that may reach it.
-    ground: the grading's (grade): no service roads' corners, the islands' not left out (their ground graded too)."""
+    ground: the grading's (grade): no service roads' corners, the islands' not left out (their ground graded too).
+    bare_sides: US {(fid, side)} bare-kerb sides; candidates are roads with a bare side and only corners joining two
+    bare sides are kept (full+bare joins are junctions.find's)."""
     import roads
     import islands
     if not rows:
         return []
-    keep = relevant(rows, rings, ground)
+    if bare_sides is None:
+        ok = _candidate(rings, ground)
+    else:
+        base = _candidate(rings, ground)
+
+        def ok(fid, sp):
+            return base(fid, sp) and any((fid, sd) in bare_sides for sd in (1, -1))
+    keep = relevant(rows, rings, ground, ok)
     if not keep:
         return []
     if len(keep) < len(rows):
         rows = [rows[k] for k in keep]
-    ok = _candidate(rings, ground)
     good = {id(sp) for fid, sp, _, _ in rows if ok(fid, sp)}
     # (roads with sidewalks get no pavement corner: not tried at all)
     corners = junctions.find(rows, lambda sp: id(sp) in good, 0.0, pavement=True, pavement_bounds=bounds)[0]
@@ -124,7 +132,10 @@ def find(rows, bounds=None, rings=(), ground=False):
     for c in corners:
         (fa, sa), (fb, sb) = c["road_sides"]
         a, b = by_id[fa], by_id[fb]
-        if roads.has_sidewalks(a) or roads.has_sidewalks(b):
+        if bare_sides is not None:
+            if (fa, sa) not in bare_sides or (fb, sb) not in bare_sides:
+                continue                        # (only bare/bare; full joins are roads.build_tile's)
+        elif roads.has_sidewalks(a) or roads.has_sidewalks(b):
             continue                            # (a curb return's: roads.build_tile)
         ua, ub = c["edge_cuts"][0][1], c["edge_cuts"][1][1]
         if a.oneway and b.oneway and float(dnp.dot(ua, ub)) > dmath.cos(math.radians(MERGE_DEG)):
@@ -458,7 +469,7 @@ def _cut_decal(piece, blockers):
 
 
 def tile(rows, box, draw_pavement, country=None, left_hand=False, rings=(), no_decal=(), exact=None,
-         kerb_sides=(), kerb_corners=None):
+         kerb_sides=(), kerb_corners=None, bare_sides=None):
     """(chunks, cuts) of a road tile: the corners' fill polygons (draw_pavement: the roads are meshes, not painted into
     the ground; each corner by the tile its arc's middle is in, exact (x0, y0, x1, y1)), the gravel edge decal along each
     arc and, where both roads have edge lines, the curved edge line, clipped to box; cuts {(fid, side): [(node xy, u,
@@ -476,7 +487,7 @@ def tile(rows, box, draw_pavement, country=None, left_hand=False, rings=(), no_d
     ex0, ey0, ex1, ey1 = exact if exact is not None else box
     st = markings.style(country, float(np.mean([r[3] for r in rows])))
     packed = None
-    for c in find(rows, box, rings):
+    for c in find(rows, box, rings, bare_sides=bare_sides):
         sides = c["road_sides"]
         for side, cut in zip(sides, c["edge_cuts"]):
             cuts.setdefault(side, []).append(cut)       # (every corner's: its cut reaches past its arc)
