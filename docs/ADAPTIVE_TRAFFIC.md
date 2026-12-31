@@ -90,6 +90,12 @@ crosswalk's driver-side edge + 1.2 m; neither: the default 4.5 m from the widest
 `S` (moved, never added where there was none; duplicate lines on one arm from `BNE_NODE_MARKINGS` collapse), the stop
 sign at `S + 0.5 m` behind the line (kerb side, existing obstacle/clearance search), and the AI stop point at
 `S + 2.7 m` (0.5 m sign back + 2.2 m observed stock-AI front overrun) on the same kerb half-lane as before.
+On a street that bends near the junction, both the sign and the AI stop follow the approach's own centreline
+polyline: `furniture.arm_station_pose` walks the arm's road piece to the station by arc length, and the kerb-side
+offset (`spec.width / 2` for the sign search, `spec.width / 4` for the AI) is taken from the local tangent there; the
+sign's yaw also turns to that tangent. Straight approaches keep the old junction-ray result exactly (the straight
+case returns the junction point + arm unit vector * station). The line itself stays on the painted crosswalk/stop-line
+geometry from `junctions.find`.
 `furniture.painted_crosswalks` calls `junctions.find` once for the road list the road tiles draw, so the line, sign
 and AI use the same painted crosswalk geometry: `roads.build_tile` computes the stations from its crosswalk and
 priority rows and passes them to `furniture.place`; `navgraph.build` derives the same painted crosswalks itself and

@@ -1510,7 +1510,18 @@ def _signals(arms, approaches, nodes, left_hand=False, ring=None, lines=(), sign
                 station = furniture.us_stop_ai_station(S, cw_edge)
             else:
                 station = wide + STOP_BACK_M
-            q = np.array([jx, jy]) + u * station + right * (spec.width / 4)
+            if str(country or "").upper() == "US" and what == furniture.G_STOP and pieces and fid in pieces:
+                line = furniture.arm_line_for(arm, pieces)
+                pose = furniture.arm_station_pose(line, station, u, np.array([jx, jy]))
+                if pose is not None:
+                    p_loc, u_loc = pose
+                    inc_loc = -u_loc
+                    right_loc = np.array([inc_loc[1], -inc_loc[0]]) * (-1 if left_hand else 1)
+                    q = p_loc + right_loc * (spec.width / 4)
+                else:
+                    q = np.array([jx, jy]) + u * station + right * (spec.width / 4)
+            else:
+                q = np.array([jx, jy]) + u * station + right * (spec.width / 4)
             app_node = nb
             if interior_fix and names:
                 chain = []

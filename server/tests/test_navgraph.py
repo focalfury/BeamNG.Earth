@@ -884,6 +884,51 @@ class SignalsTest(unittest.TestCase):
         self.assertTrue(0.0 <= t <= 1.0 and perp <= 5.0, "stop point projects on the approach edge")
         self.assertEqual(_closest_edge(g, q, heading)[1], edge)
 
+    def test_us_stop_point_follows_bending_approach_centerline(self):
+        """US stop on a stem that bends west just after the junction: S + 2.7 m measured along the bent centreline,
+        offset to the kerb-side half lane from the local tangent (red on b60dd3529: the old point uses the junction
+        ray and lands off the pavement)."""
+        bend = [(0.0, 0.0), (0.0, -2.0), (-0.5, -4.0), (-2.0, -6.0), (-4.5, -8.0), (-7.5, -10.0),
+                (-11.0, -12.0), (-15.0, -14.0)]
+        roads = [
+            dict(fid="id000", cls="primary", width=8.6, pts=[(-100.0, 0.0), (0.0, 0.0)],
+                 cons=[("W", "start"), ("J", "end")]),
+            dict(fid="id001", cls="primary", width=8.6, pts=[(0.0, 0.0), (100.0, 0.0)],
+                 cons=[("J", "start"), ("E", "end")]),
+            dict(fid="id002", cls="residential", width=7.2, pts=[(x, y) for x, y in bend[::-1]],
+                 cons=[("SFAR", "start"), ("J", "end")]),
+        ]
+        g = _fixture_graph(roads, country="US")
+        sg = next(s for s in g["signals"] if s["j"] == "cJ")
+        app = sg["app"][0]
+        q = np.asarray(app[1:3], float)
+        width = 7.2
+        station = 8.6 / 2 + 4.5 + 2.7
+        pts = np.asarray(bend, float)
+        seg = pts[1:] - pts[:-1]
+        L = np.hypot(seg[:, 0], seg[:, 1])
+        ss = np.concatenate([[0.0], np.cumsum(L)])
+        v = q - pts[:-1]
+        t = np.clip((v * seg).sum(1) / (L * L), 0.0, 1.0)
+        proj = pts[:-1] + t[:, None] * seg
+        k = int(np.hypot(*(proj - q).T).argmin())
+        u = seg[k] / L[k]
+        right = np.array([-u[1], u[0]])
+        arc = float(ss[k] + t[k] * L[k])
+        lat = float((q - proj[k]) @ right)
+        self.assertAlmostEqual(arc, station, delta=0.15,
+                               msg="AI stop at S + 2.7 m measured along the bent street centreline")
+        self.assertAlmostEqual(lat, width / 4, delta=0.05,
+                               msg="AI stop offset to the kerb-side half lane along the local tangent")
+        self.assertLessEqual(lat - width / 2, 0.01, "AI stop on the pavement")
+        old_q = np.array([width / 4, -station])
+        v0 = old_q - pts[:-1]
+        t0 = np.clip((v0 * seg).sum(1) / (L * L), 0.0, 1.0)
+        proj0 = pts[:-1] + t0[:, None] * seg
+        old_dist = float(np.hypot(*(proj0 - old_q).T).min())
+        self.assertGreater(old_dist - width / 2, 1.0, "fixture: the old junction-ray stop is off the bent pavement")
+        self.assertTrue(sg.get("calibrated"))
+
     def test_us_stop_crosswalk_connector_fallback_keeps_stop_before_crosswalk(self):
         """No mapped stop, a sidewalk/crosswalk connector 6 m before cJ (subclass sidewalk, the connector PR #1794
         finds): the fallback crosswalk station puts the line 1.2 m before it and the AI point 2.7 m farther back, so
@@ -1107,10 +1152,11 @@ class SignalsTest(unittest.TestCase):
         self.assertEqual(len(sigs), 1)
         self.assertEqual(len(sigs[0]["app"]), 1)
         app = sigs[0]["app"][0]
-        # (the shared US stop station: painted/default line station, AI point 2.7 m behind it; 5.2 m farther back
-        # than the old edge + 2.0 m point, still on the feeder approach before the short link)
-        self.assertAlmostEqual(app[1], -4.56, delta=0.1)
-        self.assertAlmostEqual(app[2], -8.39, delta=0.1)
+        # (the shared US stop station: painted/default line station, AI point 2.7 m behind it; the feeder 604d570e
+        # bends near the junction, so the stop follows its centreline: 0.65 m off the old junction-ray point
+        # (-4.56, -8.39), still on the feeder approach before the short link)
+        self.assertAlmostEqual(app[1], -5.19, delta=0.1)
+        self.assertAlmostEqual(app[2], -8.19, delta=0.1)
         self.assertFalse([s for s in g["signals"] if s["j"] == other],
                          "no second stop on the 5.5 m link fa7005e5")
         self.assertNotIn(other, {a[0] for s in g["signals"] for a in s["app"] if s["j"] == jn})

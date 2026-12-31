@@ -439,6 +439,157 @@ class UsStopStationRuleTest(unittest.TestCase):
                 self.assertFalse(sig.get("calibrated"), "non-US stops are not marked US-calibrated")
 
 
+BEND_STEM = ((0.0, 0.0), (0.0, -2.0), (-0.5, -4.0), (-2.0, -6.0), (-4.5, -8.0), (-7.5, -10.0),
+             (-11.0, -12.0), (-15.0, -14.0))
+
+
+def _arc_pose(points, station):
+    pts = np.asarray(points, float)[:, :2]
+    seg = pts[1:] - pts[:-1]
+    L = np.hypot(seg[:, 0], seg[:, 1])
+    ss = np.concatenate([[0.0], np.cumsum(L)])
+    k = int(np.clip(np.searchsorted(ss, station, side="right") - 1, 0, len(L) - 1))
+    t = (station - ss[k]) / L[k]
+    return pts[k] + seg[k] * t, seg[k] / L[k]
+
+
+def _roads_rows():
+    return [
+        dict(fid="w", cls="primary", width=8.6, pts=[(-100.0, 0.0), (0.0, 0.0)], cons=[("W", "start"), ("J", "end")]),
+        dict(fid="e", cls="primary", width=8.6, pts=[(0.0, 0.0), (100.0, 0.0)], cons=[("J", "start"), ("E", "end")]),
+        dict(fid="s", cls="residential", width=7.2, pts=[(0.0, -100.0), (0.0, 0.0)],
+             cons=[("SFAR", "start"), ("J", "end")]),
+    ]
+
+
+def _bend_fixture():
+    """ENU road rows of a T whose residential stem bends away (west) just after the junction."""
+    stem_enu = np.array([(x, y, 0.0) for x, y in BEND_STEM[::-1]], float)
+    rows = [
+        dict(fid="w", cls="primary", width=8.6, pts=[(-100.0, 0.0), (0.0, 0.0)], cons=[("W", "start"), ("J", "end")]),
+        dict(fid="e", cls="primary", width=8.6, pts=[(0.0, 0.0), (100.0, 0.0)], cons=[("J", "start"), ("E", "end")]),
+        dict(fid="s", cls="residential", width=7.2, pts=[(float(p[0]), float(p[1])) for p in stem_enu],
+             cons=[("SFAR", "start"), ("J", "end")]),
+    ]
+    return rows
+
+
+def _bend_roads():
+    roads_list = []
+    for r in _bend_fixture():
+        pts = np.array([(x, y, 0.0) for x, y in r["pts"]], float)
+        la, lo, _ = FRAME.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+        spec = roads.Spec(r["width"], "paved", True, r["cls"], False, 2.5, 0)
+        roads_list.append((r["fid"], spec, pts, float(np.mean(lo))))
+    return roads_list
+
+
+def _bend_scene():
+    roads_list = _bend_roads()
+    arms = furniture._arms(roads_list)
+    arms = next(v for v in arms.values() if len(v) == 3 and any(a[0] == "s" for a in v))
+    arm = next(a for a in arms if a[0] == "s")
+    crosswalks = furniture.painted_crosswalks(roads_list, "US", False)
+    stations = furniture.us_stop_stations(roads_list, NO_SIG, "US", None, crosswalks)
+    return roads_list, arm, crosswalks, stations
+
+
+def _arc_coords(points, q):
+    """(arc length from the first point, signed lateral offset right of travel) of q projected on points."""
+    pts = np.asarray(points, float)[:, :2]
+    seg = pts[1:] - pts[:-1]
+    L = np.hypot(seg[:, 0], seg[:, 1])
+    ss = np.concatenate([[0.0], np.cumsum(L)])
+    v = np.asarray(q, float)[:2] - pts[:-1]
+    t = np.clip((v * seg).sum(1) / np.maximum(L * L, 1e-12), 0.0, 1.0)
+    proj = pts[:-1] + t[:, None] * seg
+    d = np.hypot(*(proj - np.asarray(q, float)[:2]).T)
+    k = int(d.argmin())
+    u = seg[k] / L[k]
+    right = np.array([-u[1], u[0]])
+    off = np.asarray(q, float)[:2] - proj[k]
+    return float(ss[k] + t[k] * L[k]), float(off @ right)
+
+
+def _ai_stop_bend():
+    g = _graph_from_rows(_bend_fixture())
+    sig = next(s for s in g["signals"] if s["kind"] == "stop" and any(a[0].startswith("ss_") for a in s["app"]))
+    app = next(a for a in sig["app"] if a[0].startswith("ss_"))
+    return app
+
+
+def _graph_from_rows(rows):
+    import test_navgraph
+    spec_rows = [dict(pts=[tuple(map(float, p)) for p in r["pts"]], cls=r["cls"], width=r["width"], fid=r["fid"],
+                      cons=r["cons"]) for r in rows]
+    return test_navgraph._fixture_graph(spec_rows, country="US")
+
+
+class UsStopBendTest(unittest.TestCase):
+    def test_bending_approach_sign_and_ai_stop_follow_the_street_centerline(self):
+        """A stem that bends right after the junction: the sign and AI stop are at their station along the bent
+        centreline, laterally offset from the local tangent (not the junction's straight ray). Red on b60dd3529."""
+        roads_list, arm, crosswalks, stations = _bend_scene()
+        S = stations[furniture.us_stop_arm_key(arm)]
+        ai_station = furniture.us_stop_ai_station(S, furniture.us_crosswalk_edge(arm, crosswalks))
+        sign_station = S + furniture.US_STOP_SIGN_BACK_M
+        width = arm[1].width
+        rows = furniture.junction_props(roads_list, (-300.0, -300.0, 300.0, 300.0), signals=NO_SIG, country="US",
+                                        priority=None, stop_stations=stations)
+        sign = next(r for r in rows if r[0] == furniture.G_STOP)
+        q_sign = np.asarray(sign[1:3], float)
+        app = _ai_stop_bend()
+        q_ai = np.asarray(app[1:3], float)
+        arc_s, lat_s = _arc_coords(BEND_STEM, q_sign)
+        arc_a, lat_a = _arc_coords(BEND_STEM, q_ai)
+        old_sign = np.array([width / 2 + 2.0, -(sign_station)])
+        old_ai = np.array([width / 4, -(ai_station)])
+        self.assertGreater(_arc_coords(BEND_STEM, old_ai)[1] - width / 2, 1.0,
+                           "fixture: the old straight-ray AI point is off the bent pavement")
+        self.assertAlmostEqual(arc_s, sign_station, delta=0.15,
+                               msg="sign station measured along the bent street centreline")
+        self.assertAlmostEqual(arc_a, ai_station, delta=0.15,
+                               msg="AI stop station measured along the bent street centreline")
+        self.assertGreater(lat_s, width / 2 + 0.9, "sign stands clear of the pavement on the local kerb side")
+        self.assertLess(lat_s - width / 2, 3.0, "sign beside the bent road, not metres out on the grass")
+        self.assertAlmostEqual(lat_a, width / 4, delta=0.05, msg="AI stop at the kerb-side half lane from the local tangent")
+        self.assertLessEqual(lat_a - width / 2, 0.01, "AI stop on the pavement (off-pavement distance 0)")
+        self.assertGreater(np.hypot(*(q_ai - old_ai)), 1.0, "AI stop moved off the old junction-tangent ray")
+        self.assertGreater(np.hypot(*(q_sign - old_sign)), 1.0, "sign moved off the old junction-tangent ray")
+
+    def test_bending_approach_sign_with_obstacle_context_follows_the_centerline_too(self):
+        """The building/obstacle sign path (signplacement.arm_line + _visible_sign_spot) follows the same bent
+        centreline and takes the kerb side from the local tangent."""
+        import signplacement
+        roads_list, arm, crosswalks, stations = _bend_scene()
+        S = stations[furniture.us_stop_arm_key(arm)]
+        width = arm[1].width
+        rows = furniture.junction_props(roads_list, (-300.0, -300.0, 300.0, 300.0), signals=NO_SIG, country="US",
+                                        priority=None, stop_stations=stations, sign_obstacles=signplacement.Context())
+        sign = next(r for r in rows if r[0] == furniture.G_STOP)
+        q = np.asarray(sign[1:3], float)
+        arc, lat = _arc_coords(BEND_STEM, q)
+        self.assertAlmostEqual(arc, S + furniture.US_STOP_SIGN_BACK_M, delta=0.15)
+        self.assertGreater(lat, width / 2 + 0.9)
+        self.assertLess(lat - width / 2, 3.0)
+        self.assertAlmostEqual(float(sign[4]), float(furniture.approach_pose(_arc_pose(BEND_STEM, S + 0.5)[1],
+                                                                            furniture.G_STOP, False)[1]), delta=0.2)
+
+    def test_straight_approach_sign_and_ai_stop_keep_b60dd3529_coordinates(self):
+        """Straight T with its painted crosswalk: sign and AI stop coordinates are exactly b60dd3529's."""
+        roads_list, arms, wide, pri, _ = _scene(stop_s=None)
+        crosswalks = furniture.painted_crosswalks(roads_list, "US", False)
+        stations = furniture.us_stop_stations(roads_list, NO_SIG, "US", pri, crosswalks)
+        rows = furniture.junction_props(roads_list, (-300.0, -300.0, 300.0, 300.0), signals=NO_SIG, country="US",
+                                        priority=pri, stop_stations=stations)
+        sign = next(r for r in rows if r[0] == furniture.G_STOP)
+        self.assertEqual((sign[1], sign[2]), (5.6, -15.5), "straight approach sign unchanged from b60dd3529")
+        g = _graph_from_rows(_roads_rows())
+        sig = next(s for s in g["signals"] if s["j"] == "cJ")
+        ap = next(a for a in sig["app"] if a[0].startswith("ss_"))
+        self.assertEqual((ap[1], ap[2]), (1.8, -17.7), "straight approach AI stop unchanged from b60dd3529")
+
+
 class UsStopLinePassTest(unittest.TestCase):
     def test_existing_line_moves_to_the_shared_station_and_no_line_is_added(self):
         fn = getattr(furniture, "us_align_stop_lines", None)
