@@ -579,10 +579,13 @@ def mapped_priority_arms(arms, priority, country=None, stop_link=None, toward=No
 US_STOP_EDGE_MIN_M = 1.2        # MUTCD 3B.19: the line at least 4 ft from the crossed road's edge
 US_STOP_EDGE_MAX_M = 9.1        # ... and at most 30 ft without a marked crosswalk
 US_STOP_SIGN_MAX_M = 15.2       # ... the sign at most 50 ft from that edge
-US_STOP_DEFAULT_M = 2.5         # no mapped stop and no crosswalk: today's default station from the widest edge
+US_STOP_DEFAULT_M = 4.5         # no mapped stop (or mapped closer than 2.5 m to the edge) and no crosswalk
+US_STOP_CLOSE_M = 2.5           # a mapped stop closer than this to the edge takes the default (never nearer than today)
 US_STOP_SIGN_BACK_M = 0.5       # the sign stands this far behind the line, on the driver's side
 US_STOP_AI_EXTRA_M = 2.2        # observed stock-AI front overrun past the stop point
 US_STOP_AI_OFFSET_M = US_STOP_SIGN_BACK_M + US_STOP_AI_EXTRA_M   # AI stop point = S + 2.7 m
+US_STOP_AI_MAX_M = 19.5         # stock signStop getControlledBranches walks 20 m from the junction; 0.5 m margin
+US_STOP_LINE_MAX_M = US_STOP_AI_MAX_M - US_STOP_AI_OFFSET_M      # 16.8 m line station keeping the AI point under 20 m
 US_STOP_REACH_M = 40.0          # a crosswalk or stop line farther out on an arm is not this junction's
 
 
@@ -591,18 +594,34 @@ def us_stop_station(wide, mapped_s=None, crosswalk_edge=None):
 
     wide: half the widest crossed arm's width (the crossed road's edge). mapped_s: the mapped highway=stop node's
     distance along the arm (furniture._mapped_along), or None. crosswalk_edge: the driver-side edge of a marked
-    crosswalk across the approach, or None. No crosswalk: a mapped node clamps to 1.2-9.1 m from the edge; no mapped
-    node keeps the 2.5 m default. With a crosswalk: the line is at least 1.2 m before its driver-side edge, and a
-    mapped node farther back wins until the 50 ft sign cap (0.5 m behind the line) applies. Pure."""
+    crosswalk across the approach, or None. No crosswalk: a mapped node 2.5-9.1 m from the edge is used; a mapped
+    node closer than 2.5 m and no mapped node keep the 4.5 m default; the line station caps at 16.8 m from the
+    junction while legal (so the AI stop point stays inside the stock signStop 20 m search). With a crosswalk: the
+    line is at least 1.2 m before its driver-side edge, and a mapped node farther back wins until the 50 ft sign cap
+    (0.5 m behind the line) applies. Pure."""
     edge = float(wide)
     cap = edge + US_STOP_SIGN_MAX_M - US_STOP_SIGN_BACK_M
     if crosswalk_edge is not None:
         base = float(crosswalk_edge) + US_STOP_EDGE_MIN_M
         cand = max(float(mapped_s), base) if mapped_s is not None else base
         return max(base, min(cand, cap))
-    if mapped_s is not None:
-        return min(max(float(mapped_s), edge + US_STOP_EDGE_MIN_M), edge + US_STOP_EDGE_MAX_M)
-    return edge + US_STOP_DEFAULT_M
+    if mapped_s is None or float(mapped_s) - edge < US_STOP_CLOSE_M:
+        S = edge + US_STOP_DEFAULT_M
+    else:
+        S = min(float(mapped_s), edge + US_STOP_EDGE_MAX_M)
+    return max(edge + US_STOP_EDGE_MIN_M, min(S, US_STOP_LINE_MAX_M))
+
+
+def us_stop_ai_station(S, crosswalk_edge=None):
+    """AI stop point station for line station S: S + 2.7 m, held under the stock signStop 20 m search when the
+    front bumper can still stay behind the line (and crosswalk); otherwise S + 2.7 is kept behind the line and the
+    stop point is past 20 m (uncapped). Pure."""
+    ai = float(S) + US_STOP_AI_OFFSET_M
+    if ai <= US_STOP_AI_MAX_M:
+        return ai
+    if float(S) + US_STOP_AI_EXTRA_M <= US_STOP_AI_MAX_M:
+        return US_STOP_AI_MAX_M
+    return ai
 
 
 def us_stop_arm_key(arm):
@@ -684,6 +703,17 @@ def us_crosswalk_edge(arm, crosswalks):
 def us_stop_station_for(arm, arms, wide, priority, crosswalks=None):
     """The shared US station S of arm from its mapped node / crosswalk / default rule."""
     return us_stop_station(wide, us_mapped_stop_s(arms, arm, priority), us_crosswalk_edge(arm, crosswalks))
+
+
+def painted_crosswalks(roads, country=None, left_hand=False):
+    """The painted crosswalks junctions.find makes across these roads (the one shared geometry for line, sign and
+    AI stop: roads.build_tile's own junctions.find call and navgraph.build both read the same calculation)."""
+    import junctions
+    import roads as _roads
+    if not roads:
+        return []
+    return junctions.find(roads, _roads.has_sidewalks, None, left_hand=left_hand,
+                          single_lane=_roads._single_lane_fn(country, roads[0][3]))[2]
 
 
 def us_stop_stations(roads, signals=None, country=None, priority=None, crosswalks=None):
@@ -936,7 +966,7 @@ SIGN_CLEAR_M = 0.6          # m a junction sign stands clear of every carriagewa
 
 
 def _off_carriageways(c, u, right, along, out, lines, group=G_SIGNAL, base_z=0.0, ground=None, clearance=None,
-                      yaw=None):
+                      yaw=None, extra_out=0.0):
     """First deterministic spot whose full stock collider clears every carriageway (None if none fits).
 
     ground(x, y) -> base z at the candidate, when supplied; otherwise base_z is the junction's support height. The
@@ -946,8 +976,9 @@ def _off_carriageways(c, u, right, along, out, lines, group=G_SIGNAL, base_z=0.0
     clearance = clearance if clearance is not None else RoadClearance(lines)
     yaw = round(_yaw(right[0], right[1]), 1) if yaw is None else yaw
     height = COLLISION_BOXES[group][0] if group in COLLISION_BOXES else 3.0
+    tries = (0.0, 1.0, 2.0, 3.0) + tuple(3.0 + k for k in range(1, int(extra_out) + 1))
     for da in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0):
-        for do in (0.0, 1.0, 2.0, 3.0):
+        for do in tries:
             q = np.round(c + u * (along + da) + right * (out + do), 2)
             z = float(ground(q[0], q[1])) if ground is not None else float(base_z)
             row = [group, q[0], q[1], round(z, 2), yaw, 1.0, height, 0.0]
@@ -981,7 +1012,7 @@ def approach_pose(u, what, left_hand=False):
 
 
 def signal_spot(c, u, right, wide, half, lines, group=G_SIGNAL, base_z=0.0, ground=None, clearance=None, yaw=None,
-                along=None):
+                along=None, extra_out=0.0):
     """The shared static/switchable junction spot, off every full segment, not merely nearby vertices.
 
     lines: [(half width, centreline (k, 2 or 3))]. A supplied RoadClearance reuses the tile/graph's index and
@@ -990,7 +1021,7 @@ def signal_spot(c, u, right, wide, half, lines, group=G_SIGNAL, base_z=0.0, grou
     """
     c = np.asarray(c, np.float64)[:2]
     return _off_carriageways(c, u, right, (wide + 2.5) if along is None else along, half + 1.0, lines, group,
-                             base_z, ground, clearance, yaw)
+                             base_z, ground, clearance, yaw, extra_out=extra_out)
 
 
 def junction_arms(roads):
@@ -1076,7 +1107,7 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
         return any(dnp.hypot(point[0] - xy[0], point[1] - xy[1]) <= radius
                    for xy, radius in turning_circles)
 
-    def spot(arm, group, side, yaw, back=0.0, wide=0.0, along=None):
+    def spot(arm, group, side, yaw, back=0.0, wide=0.0, along=None, extra_out=0.0):
         """(x, y, z) of a sign of group on arm at the junction's edge (signal_spot; wide: half the junction's widest
         arm, back: m farther out), its foot on the ground there; None where nothing is clear."""
         fid, spec, u, c = arm[:4]
@@ -1093,7 +1124,7 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
             at = _project(own_line, np.array([[x, y]]))
             return float(_at(own_line, at)[0][0, 2]) + curb_h
         q = signal_spot(c, u, side, wide + back, spec.width / 2, lines, group, float(c[2] + curb_h), support,
-                        clearance, yaw, along=None if along is None else along + back)
+                        clearance, yaw, along=None if along is None else along + back, extra_out=extra_out)
         if q is not None and group.startswith(("de_z205", "de_z206")) and in_circle(q):
             return None
         return None if q is None else (round(float(q[0]), 2), round(float(q[1]), 2), round(support(q[0], q[1]), 2))
@@ -1164,7 +1195,8 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
                                                start=sign_along)
                 at = None if q is None else (round(float(q[0]), 2), round(float(q[1]), 2), round(float(z), 2))
             else:
-                at = spot(arm, group, side, yaw, wide=wide, along=sign_along)
+                at = spot(arm, group, side, yaw, wide=wide, along=sign_along,
+                          extra_out=3.0 if sign_along is not None else 0.0)
             if at is None or not (x0 - 20 <= at[0] < x1 + 20 and y0 - 20 <= at[1] < y1 + 20):
                 continue
             if what in (G_STOP, G_YIELD) and in_circle(at):
@@ -1185,7 +1217,7 @@ def _visible_sign_spot(line, spec, wide, what, left_hand, paved, obstacles, curb
         points, tangents = _at(line,np.array([distance,distance+12.,distance+25.]))
         u = tangents[0]
         side, yaw = approach_pose(u,what,left_hand)
-        for extra in (1.,1.8,2.6,3.5):
+        for extra in ((1., 1.8, 2.6, 3.5, 4.5, 5.5) if start is not None else (1., 1.8, 2.6, 3.5)):
             q = points[0,:2]+side*(spec.width/2+extra)
             a,_,b = span(q,u,width)
             if not paved.visible(a,b,SIGN_CLEAR_M):continue

@@ -98,18 +98,20 @@ def _ai_along(roads_list, pri, country="US", extra_nb_dist=40.0):
 
 class UsStopStationRuleTest(unittest.TestCase):
     def test_mapped_node_inside_4ft_is_clamped_back(self):
-        """A mapped node inside the 4 ft/edge minimum is clamped to the minimum station."""
+        """A mapped node closer than 2.5 m to the edge uses the 4.5 m default (never nearer the corner than today)."""
         roads_list, arms, wide, pri, stations = _scene(stop_s=2.0)
         edge = wide
-        S = edge + 1.2
+        S = edge + 4.5
         self.assertAlmostEqual(_sign_along(roads_list, pri, stations), S + 0.5, delta=0.02,
-                               msg="sign behind the clamped line (4 ft from the edge)")
+                               msg="sign behind the 4.5 m default line station")
         ai, sig = _ai_along(roads_list, pri)
         self.assertAlmostEqual(ai, S + 2.7, delta=0.02, msg="AI stop point at S + 2.7 m")
         self.assertTrue(sig.get("calibrated"), "US stop entry marked calibrated for Traffic Driver Styles")
         fn = getattr(furniture, "us_stop_station", None)
         self.assertIsNotNone(fn, "the pure US station rule exists")
         self.assertAlmostEqual(fn(wide, mapped_s=2.0), S, delta=1e-6)
+        self.assertAlmostEqual(fn(wide, mapped_s=edge + 2.4), S, delta=1e-6)
+        self.assertAlmostEqual(fn(wide, mapped_s=edge + 2.6), edge + 2.6, delta=1e-6)
 
     def test_mapped_node_beyond_30ft_clamps_line_to_30ft_and_sign_to_50ft(self):
         """No crosswalk: line at most 30 ft from the edge; with a crosswalk the 50 ft sign cap still holds."""
@@ -146,19 +148,19 @@ class UsStopStationRuleTest(unittest.TestCase):
         self.assertAlmostEqual(stations[furniture.us_stop_arm_key(arm)], S, delta=1e-6)
         self.assertAlmostEqual(_sign_along(roads_list, pri, stations), S + 0.5, delta=0.02)
         ai, _sig = _ai_along(roads_list, pri)
-        # navgraph has no crosswalk layer in this synthetic direct call: its no-crosswalk default is edge + 2.5
-        self.assertAlmostEqual(ai, wide + 2.5 + 2.7, delta=0.02)
+        # navgraph has no crosswalk layer in this synthetic direct call: its no-crosswalk default is edge + 4.5
+        self.assertAlmostEqual(ai, wide + 4.5 + 2.7, delta=0.02)
         # mapped stop inside the crosswalk 4 ft buffer: the crosswalk's 4 ft minimum wins
         S2 = fn_st(wide, mapped_s=9.0, crosswalk_edge=9.5)
         self.assertAlmostEqual(S2, S, delta=1e-6, msg="crosswalk minimum wins over a mapped node inside its buffer")
 
     def test_no_mapped_no_crosswalk_keeps_default_station_and_moves_sign_behind_line(self):
-        """Default line station edge + 2.5 m; sign 0.5 m behind it; AI stop S + 2.7 m."""
+        """Default line station edge + 4.5 m; sign 0.5 m behind it; AI stop S + 2.7 m."""
         roads_list, arms, wide, pri, stations = _scene(stop_s=None)
-        self.assertAlmostEqual(_sign_along(roads_list, pri, stations), wide + 2.5 + 0.5, delta=0.02,
-                               msg="sign behind the default 2.5 m line station")
+        self.assertAlmostEqual(_sign_along(roads_list, pri, stations), wide + 4.5 + 0.5, delta=0.02,
+                               msg="sign behind the default 4.5 m line station")
         ai, sig = _ai_along(roads_list, pri)
-        self.assertAlmostEqual(ai, wide + 2.5 + 2.7, delta=0.02, msg="AI stop point at S + 2.7 m")
+        self.assertAlmostEqual(ai, wide + 4.5 + 2.7, delta=0.02, msg="AI stop point at S + 2.7 m")
         self.assertTrue(sig.get("calibrated"))
 
     def test_dense_short_block_stop_stays_on_approach_edge_and_under_20m(self):
@@ -179,6 +181,73 @@ class UsStopStationRuleTest(unittest.TestCase):
         lateral = abs(float((q - j)[0] * u[1] - (q - j)[1] * u[0]))
         self.assertAlmostEqual(along, ai, delta=1e-6)
         self.assertLess(lateral, arm[1].width / 2, "on the approach edge, not off it")
+
+    def test_ai_stop_stays_under_20m_when_the_line_allows_and_keeps_behind_a_far_crosswalk(self):
+        """The stock signStop search is 20 m from the junction (not from the road edge). A line station that lets
+        the front stay behind the line caps the AI point at 19.5 m; a far painted crosswalk wins over the 20 m cap."""
+        fn_ai = getattr(furniture, "us_stop_ai_station", None)
+        self.assertIsNotNone(fn_ai, "the shared US AI-stop station rule exists")
+        # S = 17.0 m: S + 2.7 = 19.7 > 19.5, but the front at 19.5 - 2.2 = 17.3 m is still behind the line
+        self.assertAlmostEqual(fn_ai(17.0), 19.5, delta=1e-6)
+        # S = 18.7 m (16 m road with a painted crosswalk, Dan's example): cannot be under 20 m and behind the line
+        self.assertAlmostEqual(fn_ai(18.7), 21.4, delta=1e-6)
+        self.assertGreater(fn_ai(18.7) - 2.2, 18.7, "front bumper stays behind the line/crosswalk")
+        # a wide road without a crosswalk caps the line at 16.8 m so the AI point (19.5 m) stays under 20 m
+        fn = getattr(furniture, "us_stop_station", None)
+        self.assertIsNotNone(fn, "the pure US station rule exists")
+        wide = 11.0                                  # 22 m wide crossed road
+        S = fn(wide, mapped_s=20.0)
+        self.assertAlmostEqual(S, furniture.US_STOP_LINE_MAX_M, delta=1e-6)
+        self.assertLess(fn_ai(S), 20.0)
+        self.assertGreater(S, wide + 1.2, "still at least 4 ft from the edge")
+
+    def test_painted_crosswalk_no_mapped_stop_agrees_for_line_sign_and_car(self):
+        """A plain T junction with a painted crosswalk and no mapped crossing: one shared calculation places the
+        existing line, the sign and the AI stop from the same crosswalk (not the old edge+2.5 default inside it)."""
+        roads_list, arms, wide, pri, stations0 = _scene(stop_s=None)
+        fn_pc = getattr(furniture, "painted_crosswalks", None)
+        self.assertIsNotNone(fn_pc, "the shared painted-crosswalk calculation exists")
+        cw = fn_pc(roads_list, "US", False)
+        self.assertTrue(cw, "junctions.find paints a crosswalk at the urban T junction")
+        stations = furniture.us_stop_stations(roads_list, NO_SIG, "US", None, cw)
+        arm = _stop_arm(arms)
+        S = stations[furniture.us_stop_arm_key(arm)]
+        cw_edge = furniture.us_crosswalk_edge(arm, cw)
+        self.assertIsNotNone(cw_edge)
+        self.assertGreaterEqual(S - cw_edge, 1.2 - 1e-9, "line at least 4 ft before the crosswalk driver-side edge")
+        # line: existing row moves to S
+        u = np.asarray(arm[2], float)[:2]
+        p = np.asarray(arm[3], float)[:2]
+        side = np.array([-u[1], u[0]])
+        mid = p + u * 7.0
+        full = furniture.us_align_stop_lines(
+            [{"a": np.r_[mid + side * 1.5, 0.0], "b": np.r_[mid - side * 1.5, 0.0], "w": 0.45, "stop": True}],
+            roads_list, stations)
+        moved = 0.5 * (np.asarray(full[0][0]["a"], float)[:2] + np.asarray(full[0][0]["b"], float)[:2])
+        self.assertAlmostEqual(float((moved - p) @ u), S, delta=1e-6)
+        # sign: S + 0.5
+        self.assertAlmostEqual(_sign_along(roads_list, None, stations), S + 0.5, delta=0.02)
+        # car: navgraph.build derives the same painted crosswalk geometry without roads.build_tile
+        import test_navgraph
+        spec_rows = []
+        for fid, spec, pts, lon in roads_list:
+            spec_rows.append(dict(pts=list(zip(pts[:, 0].tolist(), pts[:, 1].tolist())),
+                                  cls=spec.cls, width=spec.width, fid=fid))
+        cons = [[("W", "start"), ("J", "end")], [("J", "start"), ("E", "end")],
+                [("SFAR", "start"), ("J", "end")]]
+        for r, c in zip(spec_rows, cons):
+            r["cons"] = c
+        g = test_navgraph._fixture_graph(spec_rows, country="US")
+        sg = next(s for s in g["signals"] if s["j"] == "cJ")
+        self.assertEqual(len(sg["app"]), 1, "one US stop approach on this T")
+        app = sg["app"][0]
+        q = np.asarray(app[1:3], float)
+        j = np.asarray(g["nodes"]["cJ"][:2], float)
+        uu = np.asarray([0.0, -1.0])
+        ai_along = float((q - j) @ uu)
+        self.assertAlmostEqual(ai_along, furniture.us_stop_ai_station(S, cw_edge), delta=0.05,
+                               msg="car stop point agrees with the line and sign station")
+        self.assertGreater(ai_along, S, "AI stop point keeps the front behind the line")
 
     def test_non_us_countries_keep_their_stop_station(self):
         """GB/DE/FR keep today's fixed station (sign edge + 2.5 m, AI edge + 2.0 m): the US station is US-only."""
