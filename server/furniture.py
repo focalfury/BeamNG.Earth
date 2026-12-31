@@ -599,8 +599,9 @@ def us_stop_station(wide, mapped_s=None, crosswalk_edge=None):
     applies. The legal edge minimum always wins over the 20 m AI coordination cap (us_stop_ai_station). Pure."""
     edge = float(wide)
     cap = edge + US_STOP_SIGN_MAX_M - US_STOP_SIGN_BACK_M
+    floor = edge + US_STOP_CLOSE_M                   # no sign nearer the corner than today's edge + 2.5 m
     if crosswalk_edge is not None:
-        base = float(crosswalk_edge) + US_STOP_EDGE_MIN_M
+        base = max(float(crosswalk_edge) + US_STOP_EDGE_MIN_M, floor)
         cand = max(float(mapped_s), base) if mapped_s is not None else base
         return max(base, min(cand, cap))
     if mapped_s is None or float(mapped_s) - edge < US_STOP_CLOSE_M:
@@ -668,8 +669,8 @@ def _along_arm(arm, mid, span, stop):
     along = float(v[0] * u[0] + v[1] * u[1])
     if along <= 0.0 or along > US_STOP_REACH_M:
         return None
-    if len(arm) > 5 and np.isfinite(arm[5]) and along > arm[5]:
-        return None
+    if len(arm) > 5 and np.isfinite(arm[5]) and along * 2.0 > arm[5]:
+        return None                         # (past the arm's midpoint: it belongs to the junction at its other end)
     lat = abs(float(v[0] * u[1] - v[1] * u[0]))
     return along, lat
 
@@ -712,8 +713,13 @@ def painted_crosswalks(roads, country=None, left_hand=False):
                           single_lane=_roads._single_lane_fn(country, roads[0][3]))[2]
 
 
-def us_stop_stations(roads, signals=None, country=None, priority=None, crosswalks=None):
-    """{us_stop_arm_key: S} of every US stop-controlled arm of the tile (the same controls its signs and AI use)."""
+def us_stop_stations(roads, signals=None, country=None, priority=None, crosswalks=None, box=None):
+    """{us_stop_arm_key: S} of every US stop-controlled arm of the tile (the same controls its signs and AI use).
+
+    box: the tile's road-near box (x0, y0, x1, y1); junctions outside it are left out. A tile's roads list holds
+    every road of a junction whose centre lies inside its near box, but can hold one long road passing near while
+    missing the other arms of a junction outside it: its partial station would differ from the owning tile's and
+    navgraph's (seen on real tiles as 7.5 m vs 9.6 m at a partial edge junction)."""
     if str(country or "").upper() != "US":
         return {}
     import islands
@@ -724,6 +730,9 @@ def us_stop_stations(roads, signals=None, country=None, priority=None, crosswalk
     toward = _toward_check(junctions)
     out = {}
     for k, arms in junctions.items():
+        p = arms[0][3]
+        if box is not None and not (box[0] <= p[0] <= box[2] and box[1] <= p[1] <= box[3]):
+            continue
         wide = max(a[1].width for a in arms) / 2
         for arm, what in junction_controls(arms, k, link_ok, ring, signals, country, priority, stop_link, toward):
             if what != G_STOP:

@@ -94,7 +94,11 @@ sign at `S + 0.5 m` behind the line (kerb side, existing obstacle/clearance sear
 and AI use the same painted crosswalk geometry: `roads.build_tile` computes the stations from its crosswalk and
 priority rows and passes them to `furniture.place`; `navgraph.build` derives the same painted crosswalks itself and
 passes them to `_signals` (the sidewalk/crosswalk connector from PR #1794 remains only the fallback when no painted
-crosswalk is present). The stock `signStop` 4-way search walks 20 m from the junction (`getControlledBranches`), not
+crosswalk is present). A crosswalk (or stop line) only belongs to a junction when it is on that junction's half of the
+road piece (`furniture._along_arm`), so a crosswalk at the other end of a short street does not move this end's line,
+sign or car; and `roads.build_tile` passes its road-near box to `furniture.us_stop_stations`, so a tile does not
+compute a station from a partial set of arms for a junction outside that box (the road tiles and navgraph then agree on
+the same painted crosswalk and station). The stock `signStop` 4-way search walks 20 m from the junction (`getControlledBranches`), not
 from the road edge: `furniture.us_stop_ai_station` keeps the AI point within 19.5 m from the junction where
 `S + 2.2 m <= 19.5 m`, i.e. where the front bumper can still stay behind the line; when a painted crosswalk or a
 very wide no-crosswalk road pushes `S` past 17.3 m from the junction, the MUTCD edge minimum and the crosswalk gap

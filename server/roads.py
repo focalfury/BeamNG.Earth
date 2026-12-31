@@ -18795,7 +18795,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         # one shared MUTCD stop station per US stop approach: move the existing stop lines to it (never add a line),
         # and hand the stations to the stop signs below. Duplicate lines on the same arm (BNE_NODE_MARKINGS) collapse.
         import furniture as _fu
-        us_stop_stations = _fu.us_stop_stations(roads, signals, country, priority, crosswalks)
+        us_stop_stations = _fu.us_stop_stations(roads, signals, country, priority, crosswalks, box=near)
         crosswalks, _us_stats = _fu.us_align_stop_lines(crosswalks, roads, us_stop_stations)
     # (no curb extensions: they were on every town street with parking, after Fells Point's, and most streets have none:
     # the corners stuck out into the road in Tustin's suburbs, GitHub #208)

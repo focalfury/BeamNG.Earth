@@ -35,6 +35,33 @@ def _roads(urban=True):
     return out
 
 
+def _t_roads(tw=8.6, tw_cls="primary", sw=7.2, sw_cls="residential"):
+    """A three-arm T at the frame origin with the given through/stem widths and classes."""
+    specs = [((-100.0, 0.0), (0.0, 0.0), tw, tw_cls, "w"),
+             ((0.0, 0.0), (100.0, 0.0), tw, tw_cls, "e"),
+             ((0.0, -100.0), (0.0, 0.0), sw, sw_cls, "s")]
+    out = []
+    for a, b, width, cls, fid in specs:
+        pts = np.array([[a[0], a[1], 0.0], [b[0], b[1], 0.0]])
+        la, lo, _ = FRAME.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+        out.append((fid, roads.Spec(width, "paved", True, cls, False, 2.5, 0), pts, float(np.mean(lo))))
+    return out
+
+
+def _graph_from_t(roads_list):
+    """navgraph.build over the same T geometry (same ENU points) with the roads' class/width."""
+    import test_navgraph
+    spec_rows = []
+    for fid, spec, pts, lon in roads_list:
+        spec_rows.append(dict(pts=list(zip(pts[:, 0].tolist(), pts[:, 1].tolist())),
+                              cls=spec.cls, width=spec.width, fid=fid))
+    cons = [[("W", "start"), ("J", "end")], [("J", "start"), ("E", "end")],
+            [("SFAR", "start"), ("J", "end")]]
+    for r, c in zip(spec_rows, cons):
+        r["cons"] = c
+    return test_navgraph._fixture_graph(spec_rows, country="US")
+
+
 def _priority(stop_s=None):
     """The map's stop point on the south arm at stop_s metres from the junction (furniture._mapped_along's metres)."""
     if stop_s is None:
@@ -72,7 +99,7 @@ def _sign_along(roads_list, pri, stations=None, country="US"):
     return float((np.asarray(stop[0][1:3], float) - p) @ u)
 
 
-def _ai_along(roads_list, pri, country="US", extra_nb_dist=40.0):
+def _ai_along(roads_list, pri, country="US", extra_nb_dist=40.0, crosswalks=None):
     arms = next(v for v in furniture._arms(roads_list).values() if len(v) == 3)
     nav = [(a[0], a[1], a[2], a[3], not a[4], a[5]) for a in arms]
     names = {a[0]: "n_" + a[0] for a in nav}
@@ -83,7 +110,8 @@ def _ai_along(roads_list, pri, country="US", extra_nb_dist=40.0):
         d = extra_nb_dist if a[0] == "s" else 40.0
         nodes[nb] = [float(a[2][0] * d), float(a[2][1] * d), 0.0, 2.0]
         approaches[("cJ", a[0], bool(a[4]))] = (nb, True)
-    out = navgraph._signals({"cJ": nav}, approaches, nodes, signals=NO_SIG, country=country, priority=pri)
+    out = navgraph._signals({"cJ": nav}, approaches, nodes, signals=NO_SIG, country=country, priority=pri,
+                            crosswalks=crosswalks)
     sig = [s for s in out if s["kind"] == "stop"]
     if not sig:
         return None, out
@@ -276,6 +304,127 @@ class UsStopStationRuleTest(unittest.TestCase):
         self.assertAlmostEqual(ai_along, furniture.us_stop_ai_station(S, cw_edge), delta=0.05,
                                msg="car stop point agrees with the line and sign station")
         self.assertGreater(ai_along, S, "AI stop point keeps the front behind the line")
+
+    def test_plain_t_painted_crosswalk_9m_residential_7_7_and_16m_secondary_10_7_used_by_car(self):
+        """Plan revision 3: on a plain T with a painted crosswalk and no mapped crossing, junctions.find paints the
+        line 7.7 m from the edge of a 9 m residential road and 10.7 m from the edge of a 16 m secondary road; the car
+        must use that painted station (not the old default or a mapped connector), and line/sign/car agree."""
+        fn_st = getattr(furniture, "us_stop_station", None)
+        fn_ai = getattr(furniture, "us_stop_ai_station", None)
+        self.assertIsNotNone(fn_st, "the pure US station rule exists")
+        self.assertIsNotNone(fn_ai, "the shared US AI-stop station rule exists")
+        cases = ((9.0, "residential", 9.0, "residential", 7.7),
+                 (16.0, "secondary", 9.0, "residential", 10.7))
+        for tw, tcls, sw, scls, from_edge in cases:
+            with self.subTest(through=f"{tw}m {tcls}", stem=f"{sw}m {scls}"):
+                roads_list = _t_roads(tw, tcls, sw, scls)
+                arms = next(v for v in furniture._arms(roads_list).values() if len(v) == 3)
+                arm = _stop_arm(arms)
+                wide = max(a[1].width for a in arms) / 2
+                cw = furniture.painted_crosswalks(roads_list, "US", False)
+                self.assertTrue(cw, "junctions.find paints a crosswalk on the plain T")
+                cw_edge = furniture.us_crosswalk_edge(arm, cw)
+                self.assertIsNotNone(cw_edge)
+                stations = furniture.us_stop_stations(roads_list, NO_SIG, "US", None, cw)
+                self.assertIn(furniture.us_stop_arm_key(arm), stations, "the stem stops by class")
+                S = stations[furniture.us_stop_arm_key(arm)]
+                self.assertAlmostEqual(S - wide, from_edge, delta=0.02,
+                                       msg=f"line station is {from_edge} m from the crossed road's edge")
+                self.assertGreaterEqual(S - cw_edge, 1.2 - 1e-9, "line at least 4 ft before the crosswalk")
+                # sign = S + 0.5 on the same painted station
+                self.assertAlmostEqual(_sign_along(roads_list, None, stations), S + 0.5, delta=0.02)
+                # existing line moves to S
+                p = np.asarray(arm[3], float)[:2]
+                u = np.asarray(arm[2], float)[:2]
+                side = np.array([-u[1], u[0]])
+                mid = p + u * 6.0
+                out, stats = furniture.us_align_stop_lines(
+                    [{"a": np.r_[mid + side * 1.0, 0.0], "b": np.r_[mid - side * 1.0, 0.0], "w": 0.45,
+                      "stop": True}], roads_list, stations)
+                self.assertEqual(stats["moved"], 1)
+                moved = 0.5 * (np.asarray(out[0]["a"], float)[:2] + np.asarray(out[0]["b"], float)[:2])
+                self.assertAlmostEqual(float((moved - p) @ u), S, delta=1e-6)
+                # car: navgraph.build derives the same painted crosswalk itself and uses S, not the default/connector
+                g = _graph_from_t(roads_list)
+                sg = next(s for s in g["signals"] if s["j"] == "cJ")
+                self.assertEqual(len(sg["app"]), 1)
+                ap = sg["app"][0]
+                q = np.asarray(ap[1:3], float)
+                j = np.asarray(g["nodes"]["cJ"][:2], float)
+                along = float((q - j) @ np.asarray([0.0, -1.0]))
+                wanted = fn_ai(S, cw_edge)
+                self.assertAlmostEqual(along, wanted, delta=0.05,
+                                       msg="car AI stop uses the painted line station S, not the old default/connector")
+                if tw == 9.0:
+                    self.assertAlmostEqual(along, S + 2.7, delta=0.05)       # 12.2 + 2.7 = 14.9 m
+                else:
+                    self.assertAlmostEqual(wanted, S + 2.7, delta=1e-6)      # 18.7 + 2.7 = 21.4 m, uncapped
+                    self.assertAlmostEqual(along, 21.4, delta=0.05)
+
+
+    def test_crosswalk_at_the_other_end_of_a_short_piece_is_not_this_junction_s(self):
+        """A crosswalk past the middle of a short road piece belongs to the junction at its other end: it must not
+        pull this junction's line, sign or car back (real tiles: edge 38.6 m on a 46.6 m piece)."""
+        roads_list = _roads()
+        stem = next(r for r in roads_list if r[0] == "s")
+        pts = np.array([[0.0, -46.6, 0.0], [0.0, 0.0, 0.0]])
+        la, lo, _ = FRAME.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+        roads_list = [(fid, spec, pts if fid == "s" else p, float(np.mean(lo)) if fid == "s" else lon)
+                      for fid, spec, p, lon in roads_list]
+        arms = next(v for v in furniture._arms(roads_list).values() if len(v) == 3)
+        arm = _stop_arm(arms)
+        wide = max(a[1].width for a in arms) / 2
+        half = arm[1].width / 2
+        far_cw = [{"a": np.array([-half, -37.1, 0.0]), "b": np.array([half, -37.1, 0.0]), "w": 3.0}]
+        far_line = {"a": np.array([-half, -41.0, 0.0]), "b": np.array([half, -41.0, 0.0]), "w": 0.45,
+                    "stop": True}
+        self.assertAlmostEqual(far_cw[0]["a"][1], -37.1, delta=0.0)
+        self.assertAlmostEqual(arm[5], 46.6, delta=0.05)
+        self.assertIsNone(furniture.us_crosswalk_edge(arm, far_cw),
+                          "the far junction's crosswalk (edge 38.6 m) is not across this junction's approach")
+        stations = furniture.us_stop_stations(roads_list, NO_SIG, "US", None, far_cw)
+        S = stations[furniture.us_stop_arm_key(arm)]
+        self.assertAlmostEqual(S, wide + 4.5, delta=1e-6, msg="no crosswalk of this junction: 4.5 m default")
+        self.assertAlmostEqual(_sign_along(roads_list, None, stations), S + 0.5, delta=0.02)
+        ai, _sig = _ai_along(roads_list, None, crosswalks=far_cw)
+        self.assertAlmostEqual(ai, S + 2.7, delta=0.05, msg="car uses the same default station as line and sign")
+        out, stats = furniture.us_align_stop_lines([far_line], roads_list, stations)
+        self.assertEqual(stats["moved"], 0, "the far junction's stop line is not moved by this junction")
+        self.assertTrue(np.array_equal(out[0]["a"], far_line["a"]), "the far line stays where it was")
+        # a crosswalk on this side of the piece (its own junction) still counts
+        near_cw = [{"a": np.array([-half, -8.0, 0.0]), "b": np.array([half, -8.0, 0.0]), "w": 3.0}]
+        self.assertAlmostEqual(furniture.us_crosswalk_edge(arm, near_cw), 9.5, delta=1e-6)
+
+    def test_us_stop_stations_skips_partial_junctions_outside_the_tile_near_box(self):
+        """A tile's roads list can hold one long road passing near and only some arms of a junction outside its near
+        box; its station must not be computed there (real tiles gave a bogus 7.5 m default beside the true 9.6 m)."""
+        roads_list, arms, wide, pri, stations = _scene(stop_s=None)
+        kw = {"box": (10.0, 10.0, 300.0, 300.0)}
+        try:
+            outside = furniture.us_stop_stations(roads_list, NO_SIG, "US", pri, None, **kw)
+        except TypeError as e:
+            self.fail(f"us_stop_stations must accept the tile near box to skip partial edge junctions: {e}")
+        self.assertEqual(outside, {}, "no station for a junction outside the tile's road-near box")
+        inside = furniture.us_stop_stations(roads_list, NO_SIG, "US", pri, None, box=(-100.0, -100.0, 100.0, 100.0))
+        self.assertEqual(inside, stations, "a junction inside the box keeps the same shared station")
+
+    def test_no_path_puts_sign_closer_than_todays_edge_plus_2_5(self):
+        """Every station path (mapped, close mapped, default, crosswalk close/far, mapped inside crosswalk buffer)
+        keeps the sign at least edge + 2.5 m from the junction (today's sign station) and the line outside the road."""
+        fn = getattr(furniture, "us_stop_station", None)
+        self.assertIsNotNone(fn, "the pure US station rule exists")
+        for wide in (3.0, 4.5, 8.0, 12.0, 16.0):
+            for mapped in (None, -5.0, wide, wide + 1.0, wide + 2.4, wide + 2.5, wide + 3.0, wide + 8.0, wide + 30.0):
+                for cw_edge in (None, -2.0, wide - 1.0, wide + 0.2, wide + 1.0, wide + 5.0, wide + 20.0):
+                    with self.subTest(wide=wide, mapped=mapped, cw_edge=cw_edge):
+                        S = fn(wide, mapped, cw_edge)
+                        self.assertGreaterEqual(S, wide + 2.5 - 1e-9,
+                                                "line station at least 2.5 m beyond the edge in every path")
+                        self.assertGreaterEqual(S + 0.5 - wide, 3.0 - 1e-9,
+                                                "sign (S+0.5) at least 3.0 m from the edge, never nearer than old 2.5 m")
+                        if cw_edge is not None:
+                            self.assertGreaterEqual(S - cw_edge, 1.2 - 1e-9,
+                                                    "still at least 4 ft before the crosswalk driver-side edge")
 
     def test_non_us_countries_keep_their_stop_station(self):
         """GB/DE/FR keep today's fixed station (sign edge + 2.5 m, AI edge + 2.0 m): the US station is US-only."""
