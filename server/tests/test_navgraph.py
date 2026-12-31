@@ -603,7 +603,7 @@ class GraphTest(unittest.TestCase):
 
 
 
-def _fixture_graph(roads, country="US", signals=None, oneway=(), window=1100.0):
+def _fixture_graph(roads, country="US", signals=None, oneway=(), window=1100.0, priority=None):
     lines, classes, ids, con = [], [], [], []
     for i, r in enumerate(roads):
         pts = [tuple(map(float, p)) for p in r["pts"]]
@@ -644,10 +644,10 @@ def _fixture_graph(roads, country="US", signals=None, oneway=(), window=1100.0):
         np.array([e[2] for e in con], np.float32), np.array([e[3] for e in con], np.float32))
     f.rules["oneway"] = rules(list(oneway), "float")
     f.rules["max_speed_kmh"] = rules([], "float")
-    f.rules["subclass"] = rules([])
+    f.rules["subclass"] = rules([(i, r["subclass"]) for i, r in enumerate(roads) if r.get("subclass")])
     sig = np.zeros((0, 2)) if signals is None else signals
     return navgraph.build(FRAME, [f], flat, (0.0, 0.0), lambda la, lo: np.ones(np.shape(la), bool),
-                          signals=sig, country=country, window=window)
+                          signals=sig, country=country, window=window, priority=priority)
 
 
 def _seg_dist(q, a, b):
@@ -856,6 +856,60 @@ class SignalsTest(unittest.TestCase):
         self.assertAlmostEqual(d, q[0] - jxy[0], delta=0.05)
         self.assertEqual(edge, {app[0], "cCROSS"})
 
+    def test_us_stop_point_compensates_car_front_and_projects_on_approach_edge(self):
+        """A US stop with a mapped node 10 m out: the AI point is S + 2.7 m (the mapped station plus the 0.5 m sign
+        and 2.2 m stock-AI front overrun), on the approach edge's incoming half (not edge + 2.0 as on base)."""
+        roads = [
+            dict(fid="id000", cls="primary", pts=[(-60.0, 0.0), (0.0, 0.0)], cons=[("W", "start"), ("J", "end")]),
+            dict(fid="id001", cls="primary", pts=[(0.0, 0.0), (60.0, 0.0)], cons=[("J", "start"), ("E", "end")]),
+            dict(fid="id002", cls="residential", pts=[(0.0, -60.0), (0.0, 0.0)],
+                 cons=[("SFAR", "start"), ("J", "end")]),
+        ]
+        pri = np.array([[0.0, -10.0, 1.0, 0.0, 0.0]])
+        g = _fixture_graph(roads, priority=pri)
+        sg = next(s for s in g["signals"] if s["j"] == "cJ")
+        self.assertEqual(sg["kind"], "stop")
+        app = sg["app"][0]
+        q = np.asarray(app[1:3], float)
+        jxy = np.asarray(g["nodes"]["cJ"][:2], float)
+        heading = np.asarray(app[4:6], float)
+        along = float((q - jxy) @ np.asarray([0.0, -1.0]))
+        self.assertAlmostEqual(along, 10.0 + 2.7, delta=0.05,
+                               msg="AI stop point at the mapped station S + 2.7 m (base: edge + 2.0)")
+        self.assertTrue(sg.get("calibrated"), "US stop entries are marked calibrated for the Lua driver styles")
+        edge = {app[0], "cJ"}
+        self.assertIn(edge, [{e[0], e[1]} for e in g["edges"]])
+        perp, t = _seg_dist(q, np.asarray(g["nodes"][app[0]][:2], float), jxy)
+        self.assertTrue(0.0 <= t <= 1.0 and perp <= 5.0, "stop point projects on the approach edge")
+        self.assertEqual(_closest_edge(g, q, heading)[1], edge)
+
+    def test_us_stop_crosswalk_connector_fallback_keeps_stop_before_crosswalk(self):
+        """No mapped stop, a sidewalk/crosswalk connector 6 m before cJ (subclass sidewalk, the connector PR #1794
+        finds): the fallback crosswalk station puts the line 1.2 m before it and the AI point 2.7 m farther back, so
+        the stop point stays on the driver's side of the crosswalk (base: edge + 2.0, inside the crosswalk zone)."""
+        roads = [
+            dict(fid="id000", cls="primary", pts=[(-60.0, 0.0), (0.0, 0.0)], cons=[("W", "start"), ("J", "end")]),
+            dict(fid="id001", cls="primary", pts=[(0.0, 0.0), (60.0, 0.0)], cons=[("J", "start"), ("E", "end")]),
+            dict(fid="id002", cls="residential", pts=[(0.0, -60.0), (0.0, 0.0)],
+                 cons=[("SFAR", "start"), ("CROSS", 54.0 / 60.0), ("J", "end")]),
+            dict(fid="id003", cls="residential", subclass="sidewalk", pts=[(30.0, -6.0), (0.0, -6.0)],
+                 cons=[("SWFAR", "start"), ("CROSS", "end")]),
+        ]
+        g = _fixture_graph(roads)
+        sg = next(s for s in g["signals"] if s["j"] == "cJ")
+        app = sg["app"][0]
+        q = np.asarray(app[1:3], float)
+        jxy = np.asarray(g["nodes"]["cJ"][:2], float)
+        cxy = np.asarray(g["nodes"]["cCROSS"][:2], float)
+        cdist = float(np.hypot(*(cxy - jxy)))
+        qdist = float(np.hypot(*(q - jxy)))
+        self.assertGreater(qdist, cdist + 1.2 + 2.0,
+                           msg="stop point beyond the crosswalk connector: line 1.2 m before it plus the front offset")
+        self.assertAlmostEqual(float((q - jxy) @ np.asarray([0.0, -1.0])), cdist + 1.2 + 2.7, delta=0.08)
+        edge = {app[0], "cCROSS"}
+        self.assertIn(edge, [{e[0], e[1]} for e in g["edges"]])
+        self.assertEqual(_closest_edge(g, q, np.asarray(app[4:6], float))[1], edge)
+
     def _anaheim_790(self):
         return [
             dict(fid="405d8969-78a3-48cd-a563-b3eeca009698", cls="residential",
@@ -1044,8 +1098,10 @@ class SignalsTest(unittest.TestCase):
         self.assertEqual(len(sigs), 1)
         self.assertEqual(len(sigs[0]["app"]), 1)
         app = sigs[0]["app"][0]
-        self.assertAlmostEqual(app[1], -1.18, delta=0.1)
-        self.assertAlmostEqual(app[2], -4.44, delta=0.1)
+        # (the shared US stop station: default edge + 2.5 m line, AI point edge + 5.2 m; 3.2 m farther back than the
+        # old edge + 2.0 m point, still on the feeder approach before the short link)
+        self.assertAlmostEqual(app[1], -3.24, delta=0.1)
+        self.assertAlmostEqual(app[2], -6.88, delta=0.1)
         self.assertFalse([s for s in g["signals"] if s["j"] == other],
                          "no second stop on the 5.5 m link fa7005e5")
         self.assertNotIn(other, {a[0] for s in g["signals"] for a in s["app"] if s["j"] == jn})
@@ -1083,8 +1139,9 @@ class SignalsTest(unittest.TestCase):
         self.assertFalse([a for s in g["signals"] if s["j"] == link_a for a in s["app"] if a[0] == link_b])
         feeder = [s for s in g["signals"] if s["j"] == link_a]
         self.assertEqual(len(feeder), 1)
-        self.assertAlmostEqual(feeder[0]["app"][0][1], 45.81, delta=1.0)
-        self.assertAlmostEqual(feeder[0]["app"][0][2], 294.12, delta=1.0)
+        # (the shared US stop station: default edge + 2.5 m line, AI point edge + 5.2 m; 3.2 m farther back)
+        self.assertAlmostEqual(feeder[0]["app"][0][1], 42.54, delta=1.0)
+        self.assertAlmostEqual(feeder[0]["app"][0][2], 293.70, delta=1.0)
 
     def test_left_hand_signal_heads_stand_as_the_props(self):
         """The switchable heads stand where furniture.junction_props stands the static booms, turned the same way: in

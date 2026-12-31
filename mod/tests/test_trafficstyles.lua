@@ -2943,6 +2943,24 @@ do
   M.flashQ, M.flashCue = {}, {}
 end
 
+-- calibrated US stop entries (navgraph's graph.signals[].calibrated) are passed to the car's sighook by position;
+-- a non-US stop or a traffic light is not marked
+do
+  local gWas = ng.currentGraph
+  ng.currentGraph = function() return { signals = {
+    { j = 's1', kind = 'stop', calibrated = true, app = { { 'n1', 10.5, 20.25, 0.0, 0, 1, 0 } } },
+    { j = 's2', kind = 'stop', app = { { 'n2', 30.0, 40.0, 0.0, 0, 1, 0 } } },
+    { j = 's3', kind = 'signal', calibrated = true, app = { { 'n3', 50.0, 60.0, 0.0, 0, 1, 0 } } } } } end
+  local keys = M._calibratedStopKeys()
+  local code = M._calibratedStopCode()
+  check('calibrated US stop: its position marked, non-US stop and traffic light not',
+    keys['10.50,20.25,0.00'] == true and keys['30.00,40.00,0.00'] == nil and keys['50.00,60.00,0.00'] == nil)
+  check('calibrated US stop: the car code lists only that position',
+    code:find('"10.50,20.25,0.00"=true', 1, true) ~= nil and code:find('30.00,40.00,0.00', 1, true) == nil
+      and code:find('50.00,60.00,0.00', 1, true) == nil, code)
+  ng.currentGraph = gWas
+end
+
 check('unload: earth tuning undone', ng.HALO_M == 0 and ng.RESPAWN_M == ngOwnRespawn)
 check('unload: Earth\'s seam pass its own again, its graph applied again', ng.compactShortEdges == ngOwnCompact and ng.reloads == 2)
 

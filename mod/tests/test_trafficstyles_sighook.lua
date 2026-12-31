@@ -65,6 +65,22 @@ _tdsStopBack = 3
 sig.pos = vec3(90, 0, 1)
 check('a new position written: moved from it', sig.pos.x == 87)
 
+-- calibrated US stop entries: action 3 with a position listed in _tdsCalibrated is not shifted a second time;
+-- traffic lights and unlisted stop entries keep the shift
+_tdsCalibrated = { ['95.00,0.00,1.00'] = true }
+mapmgr.setSignals({ a = { b = { { action = 3, pos = vec3(95, 0, 1) } } } })
+local cs = mapmgr.signalsData.a.b[1]
+check('calibrated US stop entry action 3: not shifted again', cs.action == 3 and cs.pos.x == 95 and cs.pos.z == 1, cs.pos.x)
+updateSignals('a', 'b', 1, 2)
+check('a traffic light at the same position still shifts back 3 m', cs.action == 2 and cs.pos.x == 92, cs.pos.x)
+_tdsCalibrated = { ['1.00,1.00,1.00'] = true }
+mapmgr.setSignals({ a = { b = { { action = 3, pos = vec3(95, 0, 1) } } } })
+check('an unlisted stop entry still shifts back 3 m', mapmgr.signalsData.a.b[1].pos.x == 92)
+_tdsCalibrated = nil
+mapmgr.setSignals({ a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } })
+sig = mapmgr.signalsData.a.b[1]
+_tdsStopBack = 3
+
 -- a new signals table later (a new road graph): wrapped too; c (0, 0) -> d (0, 50)
 _tdsRunYellow = true
 mapmgr.setSignals({ c = { d = { { action = 1, pos = vec3(0, 45, 0) } } } })
@@ -96,7 +112,7 @@ do
   mapmgr.setSignals = plain
   _tdsSigV, _tdsSig = nil, nil
   mapmgr.signalsData = { a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } }
-  assert(load(src .. '\n_tdsRunYellow = true\n_tdsStopBack = 3'))()
+  assert(load(src .. '\n_tdsRunYellow = true\n_tdsStopBack = 3\n_tdsCalibrated = {}'))()
   local e = mapmgr.signalsData.a.b[1]
   e.action = 2
   check('in: wrapped, moved', mapmgr.setSignals ~= plain and getmetatable(e) ~= nil and e.pos.x == 92)
@@ -104,7 +120,8 @@ do
   check('out: the game setSignals back', mapmgr.setSignals == plain)
   check('out: the entry plain, its last action and own position', getmetatable(e) == nil and rawget(e, 'action') == 2
     and rawget(e, 'pos').x == 95 and rawget(e, '_tdsA') == nil and rawget(e, '_tdsP') == nil and rawget(e, '_tdsN1') == nil)
-  check('out: flags cleared', _tdsSig == nil and _tdsSigV == nil and _tdsRunYellow == nil and _tdsStopBack == nil)
+  check('out: flags cleared', _tdsSig == nil and _tdsSigV == nil and _tdsRunYellow == nil and _tdsStopBack == nil
+    and _tdsCalibrated == nil)
   mapmgr.setSignals({ a = { b = { { action = 1, pos = vec3(95, 0, 1) } } } })
   check('out: a new table stays plain', getmetatable(mapmgr.signalsData.a.b[1]) == nil)
   assert(load(SIG.UNHOOK))()
