@@ -585,7 +585,6 @@ US_STOP_SIGN_BACK_M = 0.5       # the sign stands this far behind the line, on t
 US_STOP_AI_EXTRA_M = 2.2        # observed stock-AI front overrun past the stop point
 US_STOP_AI_OFFSET_M = US_STOP_SIGN_BACK_M + US_STOP_AI_EXTRA_M   # AI stop point = S + 2.7 m
 US_STOP_AI_MAX_M = 19.5         # stock signStop getControlledBranches walks 20 m from the junction; 0.5 m margin
-US_STOP_LINE_MAX_M = US_STOP_AI_MAX_M - US_STOP_AI_OFFSET_M      # 16.8 m line station keeping the AI point under 20 m
 US_STOP_REACH_M = 40.0          # a crosswalk or stop line farther out on an arm is not this junction's
 
 
@@ -595,10 +594,9 @@ def us_stop_station(wide, mapped_s=None, crosswalk_edge=None):
     wide: half the widest crossed arm's width (the crossed road's edge). mapped_s: the mapped highway=stop node's
     distance along the arm (furniture._mapped_along), or None. crosswalk_edge: the driver-side edge of a marked
     crosswalk across the approach, or None. No crosswalk: a mapped node 2.5-9.1 m from the edge is used; a mapped
-    node closer than 2.5 m and no mapped node keep the 4.5 m default; the line station caps at 16.8 m from the
-    junction while legal (so the AI stop point stays inside the stock signStop 20 m search). With a crosswalk: the
-    line is at least 1.2 m before its driver-side edge, and a mapped node farther back wins until the 50 ft sign cap
-    (0.5 m behind the line) applies. Pure."""
+    node closer than 2.5 m and no mapped node keep the 4.5 m default. With a crosswalk: the line is at least 1.2 m
+    before its driver-side edge, and a mapped node farther back wins until the 50 ft sign cap (0.5 m behind the line)
+    applies. The legal edge minimum always wins over the 20 m AI coordination cap (us_stop_ai_station). Pure."""
     edge = float(wide)
     cap = edge + US_STOP_SIGN_MAX_M - US_STOP_SIGN_BACK_M
     if crosswalk_edge is not None:
@@ -606,10 +604,8 @@ def us_stop_station(wide, mapped_s=None, crosswalk_edge=None):
         cand = max(float(mapped_s), base) if mapped_s is not None else base
         return max(base, min(cand, cap))
     if mapped_s is None or float(mapped_s) - edge < US_STOP_CLOSE_M:
-        S = edge + US_STOP_DEFAULT_M
-    else:
-        S = min(float(mapped_s), edge + US_STOP_EDGE_MAX_M)
-    return max(edge + US_STOP_EDGE_MIN_M, min(S, US_STOP_LINE_MAX_M))
+        return edge + US_STOP_DEFAULT_M
+    return min(float(mapped_s), edge + US_STOP_EDGE_MAX_M)
 
 
 def us_stop_ai_station(S, crosswalk_edge=None):

@@ -95,12 +95,12 @@ and AI use the same painted crosswalk geometry: `roads.build_tile` computes the 
 priority rows and passes them to `furniture.place`; `navgraph.build` derives the same painted crosswalks itself and
 passes them to `_signals` (the sidewalk/crosswalk connector from PR #1794 remains only the fallback when no painted
 crosswalk is present). The stock `signStop` 4-way search walks 20 m from the junction (`getControlledBranches`), not
-from the road edge: `furniture.us_stop_ai_station` keeps the AI point within 19.5 m from the junction where the
-front bumper can still stay behind the line (no-crosswalk line stations cap at 16.8 m from the junction; crosswalk
-stations with `S <= 17.3 m` cap the AI point at 19.5 m); when a painted crosswalk's line is farther than 17.3 m from
-the junction, the point stays at `S + 2.7` behind the line/crosswalk and is past 20 m (stock action 3 still stops
+from the road edge: `furniture.us_stop_ai_station` keeps the AI point within 19.5 m from the junction where
+`S + 2.2 m <= 19.5 m`, i.e. where the front bumper can still stay behind the line; when a painted crosswalk or a
+very wide no-crosswalk road pushes `S` past 17.3 m from the junction, the MUTCD edge minimum and the crosswalk gap
+win and the point stays at `S + 2.7` behind the line/crosswalk even if it is past 20 m (stock action 3 still stops
 there; the `getControlledBranches` 20 m search does not reach the junction's other stop legs, so all-way-stop
-coordination can be missed at those wide-road crosswalks). US stop signal entries are marked `calibrated`, so Traffic
+coordination can be missed at those wide-road stops). US stop signal entries are marked `calibrated`, so Traffic
 Driver Styles' `sighook.moved()` does not apply its 3 m `STOP_BACK_M` shift to them (no double compensation); traffic
 lights and non-US stops keep that shift. Other countries, give-way signs and traffic lights are unchanged.
 

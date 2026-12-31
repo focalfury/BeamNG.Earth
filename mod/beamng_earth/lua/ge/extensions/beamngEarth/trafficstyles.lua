@@ -5021,6 +5021,10 @@ function M.onClientEndMission() cars = {} modCars.ids, modCars.rest, modCars.spa
 function hookFns.onNavgraphReloaded()
   graphReloadAt = clock
   M._parkedGraph()
+  -- already-hooked cars keep their old per-vehicle calibration list otherwise: send the new graph's calibrated US
+  -- stop positions so a newly positioned stop is not shifted back by _tdsStopBack after the reload
+  local code = M._calibratedStopCode()
+  for id in pairs(sigHooked) do send(id, code) end
   if st.log then pcall(LOG.onReload, trafficData()) end
 end
 -- A witness does not stop in its lane. The stock traffic role pulls over and stops every car that saw another crash or

@@ -76,6 +76,19 @@ check('a traffic light at the same position still shifts back 3 m', cs.action ==
 _tdsCalibrated = { ['1.00,1.00,1.00'] = true }
 mapmgr.setSignals({ a = { b = { { action = 3, pos = vec3(95, 0, 1) } } } })
 check('an unlisted stop entry still shifts back 3 m', mapmgr.signalsData.a.b[1].pos.x == 92)
+-- after a graph reload an already-hooked car gets new signals at new positions: the new calibrated US stop stays
+-- unshifted once the reload's calibration list arrives, while a traffic light and an unlisted (non-US) stop shift
+_tdsCalibrated = { ['95.00,0.00,1.00'] = true }           -- stale list before the reload update
+mapmgr.setSignals({ a = { b = { { action = 3, pos = vec3(77, 0, 1) },
+                                  { action = 2, pos = vec3(77, 0, 1) },
+                                  { action = 3, pos = vec3(88, 0, 1) } } } })
+local r1, r2, r3 = mapmgr.signalsData.a.b[1], mapmgr.signalsData.a.b[2], mapmgr.signalsData.a.b[3]
+check('stale list: new stop position would shift before the reload update', r1.pos.x == 74, r1.pos.x)
+_tdsCalibrated = { ['77.00,0.00,1.00'] = true }           -- the reload command updates the already-hooked car
+check('reload: new calibrated US stop position remains unshifted', r1.action == 3 and r1.pos.x == 77 and r1.pos.z == 1,
+  r1.pos.x)
+check('reload: traffic light at the same position still shifts back 3 m', r2.action == 2 and r2.pos.x == 74, r2.pos.x)
+check('reload: an unlisted (non-US) stop still shifts back 3 m', r3.action == 3 and r3.pos.x == 85, r3.pos.x)
 _tdsCalibrated = nil
 mapmgr.setSignals({ a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } })
 sig = mapmgr.signalsData.a.b[1]

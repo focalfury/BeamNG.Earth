@@ -192,14 +192,42 @@ class UsStopStationRuleTest(unittest.TestCase):
         # S = 18.7 m (16 m road with a painted crosswalk, Dan's example): cannot be under 20 m and behind the line
         self.assertAlmostEqual(fn_ai(18.7), 21.4, delta=1e-6)
         self.assertGreater(fn_ai(18.7) - 2.2, 18.7, "front bumper stays behind the line/crosswalk")
-        # a wide road without a crosswalk caps the line at 16.8 m so the AI point (19.5 m) stays under 20 m
+        # a 22 m wide road (edge 11 m, default 4.5 m): line at edge + 4.5 = 15.5 m, AI point capped at 19.5 m
         fn = getattr(furniture, "us_stop_station", None)
         self.assertIsNotNone(fn, "the pure US station rule exists")
-        wide = 11.0                                  # 22 m wide crossed road
-        S = fn(wide, mapped_s=20.0)
-        self.assertAlmostEqual(S, furniture.US_STOP_LINE_MAX_M, delta=1e-6)
+        wide = 11.0
+        S = fn(wide)
+        self.assertAlmostEqual(S, wide + 4.5, delta=1e-6)
         self.assertLess(fn_ai(S), 20.0)
         self.assertGreater(S, wide + 1.2, "still at least 4 ft from the edge")
+
+    def test_legal_edge_minimum_wins_over_the_20m_ai_cap_on_wide_roads(self):
+        """Very wide no-crosswalk junctions (wide=15..20 m, 30-40 m full width): the line is at least 1.2 m beyond the
+        crossed-road edge and the sign never crosses it; the 20 m AI coordination cap yields (point stays behind the
+        line/crosswalk and may be past 20 m from the junction). Also checks the default 4.5 m and mapped clamps."""
+        fn = getattr(furniture, "us_stop_station", None)
+        fn_ai = getattr(furniture, "us_stop_ai_station", None)
+        self.assertIsNotNone(fn, "the pure US station rule exists")
+        self.assertIsNotNone(fn_ai, "the shared US AI-stop station rule exists")
+        for wide in (12.3, 14.9, 15.0, 15.1, 15.5, 16.0, 17.0, 20.0):
+            with self.subTest(wide=wide):
+                S = fn(wide)
+                self.assertGreaterEqual(S, wide + 1.2 - 1e-9, "line at least 4 ft beyond the crossed-road edge")
+                self.assertAlmostEqual(S, wide + 4.5, delta=1e-6, msg="default 4.5 m from the edge")
+                self.assertGreater(S + 0.5, wide, "the sign (S + 0.5 m) stays outside the crossed road")
+                self.assertGreaterEqual(S + 0.5 - wide, 2.5 - 1e-9, "sign never nearer the corner than the old edge+2.5")
+                ai = fn_ai(S)
+                self.assertGreater(ai, S, "AI stop point behind the line")
+                if S + 2.2 <= furniture.US_STOP_AI_MAX_M:
+                    self.assertLessEqual(ai, furniture.US_STOP_AI_MAX_M)
+                else:
+                    self.assertAlmostEqual(ai, S + 2.7, delta=1e-6, msg="kept behind the line, past the 20 m radius")
+                # mapped stop near the 30 ft line cap and inside the 2.5 m close zone on the same wide road
+                Smax = fn(wide, mapped_s=wide + 20.0)
+                self.assertAlmostEqual(Smax, wide + 9.1, delta=1e-6)
+                self.assertGreaterEqual(Smax, wide + 1.2)
+                Sclose = fn(wide, mapped_s=wide + 1.0)
+                self.assertAlmostEqual(Sclose, wide + 4.5, delta=1e-6)
 
     def test_painted_crosswalk_no_mapped_stop_agrees_for_line_sign_and_car(self):
         """A plain T junction with a painted crosswalk and no mapped crossing: one shared calculation places the

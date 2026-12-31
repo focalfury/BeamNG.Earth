@@ -2666,6 +2666,27 @@ do
   cmds[7003] = {}
 end
 
+-- calibrated US stop positions are resent to already-hooked cars when the road graph reloads
+do
+  local gWas = ng.currentGraph
+  ng.currentGraph = function() return { signals = {
+    { j = 'old', kind = 'stop', calibrated = true, app = { { 'n0', 1.0, 2.0, 3.0, 0, 1, 0 } } } } } end
+  cmds = {}
+  check('reload: guest hooked with the old calibrated stop', M.api.equip(7005, { style = 'normal' }) == true
+    and table.concat(cmds[7005] or {}, '\n'):find('1.00,2.00,3.00', 1, true) ~= nil)
+  cmds[7005] = {}
+  ng.currentGraph = function() return { signals = {
+    { j = 'new', kind = 'stop', calibrated = true, app = { { 'n1', 11.5, 22.25, 0.0, 0, 1, 0 } } } } } end
+  M.onNavgraphReloaded()
+  local sent = table.concat(cmds[7005] or {}, '\n')
+  check('reload: already-hooked car gets the new calibrated US stop position',
+    sent:find('11.50,22.25,0.00', 1, true) ~= nil and sent:find('1.00,2.00,3.00', 1, true) == nil, sent)
+  check('reload: the update is the calibration list assignment', sent:find('_tdsCalibrated=', 1, true) ~= nil, sent)
+  M.api.unequip(7005)
+  cmds[7005] = nil
+  ng.currentGraph = gWas
+end
+
 -- the exit on its route: over to its lane in time, no move away from it
 do
   st.on, st.lanes = true, true
