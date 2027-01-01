@@ -1,4 +1,5 @@
 """US town curbs, gutters and per-side corner/bend joins (MYE-206): the four real Yorba Linda junctions."""
+import inspect
 import json
 import os
 import sys
@@ -10,8 +11,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import geodesy  # noqa: E402
 import mapgeom  # noqa: E402
+import roadcorners  # noqa: E402
 import roads  # noqa: E402
 import sidewalks  # noqa: E402
+import surface  # noqa: E402
 
 FIXTURES = json.loads(r'''{"13347251":{"ll":[[-117.7737399,33.8879157],[-117.7737041,33.8878821],[-117.7736828,33.8878408],[-117.7736746,33.8877962],[-117.7736687,33.8876789],[-117.7735918,33.8857203],[-117.773594,33.8856843],[-117.7736007,33.8856578],[-117.7736124,33.8856325],[-117.7736296,33.8856096],[-117.7736702,33.8855802],[-117.7736996,33.8855687],[-117.7737307,33.8855609],[-117.7738057,33.8855521],[-117.7740544,33.8855411],[-117.7741296,33.885534],[-117.774172,33.8855263],[-117.7743163,33.8854877],[-117.7744458,33.8854635]],"tags":{"name":"Via Brumosa","width":"11","lanes":"2","surface":"asphalt"}},"1597325155":{"ll":[[-117.7742848,33.8847428],[-117.7742814,33.8848506],[-117.7742852,33.884958],[-117.7743016,33.8850656],[-117.7743279,33.8851718],[-117.774361,33.8852766],[-117.7744022,33.8853803],[-117.7744458,33.8854635]],"tags":{"name":"Via Azafran","width":"15","lanes":"2","surface":"asphalt"}},"764080258":{"ll":[[-117.7744458,33.8854635],[-117.7745329,33.8855992],[-117.7746358,33.8857269],[-117.7747481,33.8858371],[-117.7749056,33.8859697],[-117.7749669,33.8860115],[-117.7750552,33.8860638],[-117.7751378,33.8861069],[-117.7752133,33.8861422],[-117.7753809,33.8862056],[-117.7755946,33.8862702],[-117.7757066,33.886304]],"tags":{"name":"Via Azafran","sidewalk":"separate","width":"12.5","lanes":"2","surface":"asphalt"}},"853258899":{"ll":[[-117.7737399,33.8879157],[-117.7737866,33.8879382],[-117.7738391,33.8879487],[-117.7743586,33.8879423],[-117.7744017,33.887946],[-117.7744333,33.8879522],[-117.7745021,33.8879783]],"tags":{"name":"Via Del Palmar","sidewalk:left":"separate","sidewalk:right":"no","width":"11","lanes":"2","surface":"asphalt"}},"13289894":{"ll":[[-117.772762,33.8894369],[-117.7727183,33.8894108],[-117.7726874,33.8894025],[-117.7726552,33.889399],[-117.772275,33.8894077]],"tags":{"name":"Camino De Los Cantos","width":"11","lanes":"2","surface":"asphalt"}},"13362914":{"ll":[[-117.7727777,33.8903574],[-117.7728178,33.890143],[-117.7728202,33.8900166],[-117.7728006,33.8895197],[-117.7727895,33.8894756],[-117.772762,33.8894369]],"tags":{"name":"Via Ventosa","sidewalk":"right","width":"11","lanes":"2","surface":"asphalt"}},"13292382":{"ll":[[-117.7723954,33.8876743],[-117.772436,33.8876621],[-117.7724717,33.8876419],[-117.7724927,33.8876214],[-117.7725072,33.8875973],[-117.7725165,33.8875622],[-117.7725178,33.8875261],[-117.7724269,33.8851647],[-117.772394,33.8844078],[-117.7723869,33.8843722],[-117.7723758,33.8843468],[-117.7723519,33.884317],[-117.7723274,33.8842994],[-117.7722881,33.8842847],[-117.7722452,33.8842815]],"tags":{"name":"Vista Dell Amigo","width":"11","lanes":"2","surface":"asphalt"}},"13322699":{"ll":[[-117.7712591,33.8846378],[-117.771434,33.8845454],[-117.7715117,33.8845128],[-117.7721927,33.8842924],[-117.7722452,33.8842815]],"tags":{"name":"Via Jardin","width":"11","lanes":"2","surface":"asphalt"}}}''')
 
@@ -163,6 +166,47 @@ def _curb_run(walks, fid, side):
             and w["w"] >= roads.SEPARATE_KERB_W - 1e-6]
 
 
+
+
+def _ground_pads(feat, frame, country):
+    """roadcorners.pads (ground paint / road mask corner fills) for the fixture; the base has no country keyword."""
+    kw = {"bounds": (-500.0, -500.0, 500.0, 500.0), "curbs": True}
+    if "country" in inspect.signature(roadcorners.pads).parameters:
+        kw["country"] = country
+    urban = lambda la, lo: np.ones(np.shape(la), bool)  # noqa: E731
+    return roadcorners.pads([feat], urban, None, frame, **kw)
+
+
+def _pads_xy(frame, pads):
+    out = []
+    for la, lo in pads:
+        la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+        e, n, _ = frame.geodetic_to_enu(la, lo, np.zeros(len(la)))
+        out.append(np.c_[e, n])
+    return out
+
+
+def _inside(q, poly):
+    """Ray-casting point-in-polygon (q (2,), poly (k, 2))."""
+    x, y = float(q[0]), float(q[1])
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = float(poly[i, 0]), float(poly[i, 1])
+        x2, y2 = float(poly[(i + 1) % n, 0]), float(poly[(i + 1) % n, 1])
+        if (y1 > y) != (y2 > y):
+            xi = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+            if x < xi:
+                inside = not inside
+    return inside
+
+
+def _same_pads(a, b):
+    return len(a) == len(b) and all(
+        np.asarray(x[0]).shape == np.asarray(y[0]).shape and np.array_equal(x[0], y[0])
+        and np.array_equal(x[1], y[1]) for x, y in zip(a, b))
+
+
 class UsPlacesTest(unittest.TestCase):
     def _check_common(self, walks, chunks, node, allowed_full=()):
         self.assertEqual(_near_loose(_curb_ends(walks), node), [], "loose curb end at the junction")
@@ -296,6 +340,121 @@ class UsPlacesTest(unittest.TestCase):
                         self.assertTrue(all(w.get("kerb_only") for w in runs))
                 if "osm_kerb" in attrs:
                     self.assertEqual([c for c in chunks if c.get("m") == "gutter1"], [])
+
+
+class UsGroundPaintTest(unittest.TestCase):
+    """Default ground paint (ROADS_IN_GROUND=1) must supply the US per-side corner fill polygons (roadcorners.pads,
+    the same fills roads.build_tile draws as mesh polygons), and non-US ground paint must stay the legacy pads."""
+
+    def test_ground_paint_has_us_per_side_corner_fills_at_four_places(self):
+        places = {
+            "1": (["13347251", "1597325155", "764080258"], 33.88546, -117.77444, [
+                frozenset((("1597325155", -1), ("13347251", 1))),
+                frozenset((("13347251", -1), ("764080258", -1)))]),
+            "2": (["13347251", "853258899"], 33.88791, -117.77374, [
+                frozenset((("853258899", 1), ("13347251", -1)))]),
+            "3": (["13289894", "13362914"], 33.88943, -117.77276, [
+                frozenset((("13289894", 1), ("13362914", 1)))]),
+            "4": (["13292382", "13322699"], 33.88428, -117.77224, [
+                frozenset((("13322699", -1), ("13292382", 1)))]),
+        }
+        for place, (ids, lat, lon, keys) in places.items():
+            feat, frame = _make(ids, lat, lon)
+            urban = lambda la, lo: np.ones(np.shape(la), bool)  # noqa: E731
+            flat = lambda la, lo: np.zeros(np.shape(la))  # noqa: E731
+            walks, _rows = [], []
+            roads.build_tile(frame, 0, 0, [feat], flat, urban, walks=walks, country="US", left_hand=False)
+            pairs = {}
+            for c in _corners(walks):
+                rs = c.get("road_sides")
+                if rs:
+                    pairs[frozenset(tuple((str(f), int(sd)) for f, sd in rs))] = c
+            US = _pads_xy(frame, _ground_pads(feat, frame, "US"))
+            for key in keys:
+                self.assertIn(key, pairs, "US per-side corner %r missing at place %s" % (key, place))
+                polys = roadcorners.polygons(pairs[key])
+                self.assertTrue(polys, "corner %r has no fill polygon at place %s" % (key, place))
+                poly = np.asarray(polys[0], np.float64)
+                q = 0.5 * (poly[len(poly) // 2, :2] + poly[0, :2])
+                self.assertTrue(any(_inside(q, p) for p in US),
+                                "ground paint has no fill for corner %r at place %s" % (key, place))
+            # non-US ground-paint pads stay exactly the legacy output (country not US)
+            base_pads = _ground_pads(feat, frame, None)
+            for cc in ("CA", "AU", "GB", "DE", "NL"):
+                self.assertTrue(_same_pads(_ground_pads(feat, frame, cc), base_pads),
+                                "non-US (%s) ground-paint pads changed at place %s" % (cc, place))
+
+    def test_surface_road_paint_passes_us_country_to_corner_fills(self):
+        feat, frame = _make(["13347251", "1597325155", "764080258"], 33.88546, -117.77444)
+        urban = lambda la, lo: np.ones(np.shape(la), bool)  # noqa: E731
+        flat = lambda la, lo: np.zeros(np.shape(la))  # noqa: E731
+        walks, _rows = [], []
+        roads.build_tile(frame, 0, 0, [feat], flat, urban, walks=walks, country="US", left_hand=False)
+        key = frozenset((("13347251", -1), ("764080258", -1)))
+        corner = None
+        for c in _corners(walks):
+            rs = c.get("road_sides")
+            if rs and frozenset(tuple((str(f), int(sd)) for f, sd in rs)) == key:
+                corner = c
+        self.assertIsNotNone(corner, "full+bare corner missing at Brumosa x Azafran")
+        poly = np.asarray(roadcorners.polygons(corner)[0], np.float64)[:, :2]
+        q = 0.5 * (poly[len(poly) // 2, :2] + poly[0, :2])
+        cx, cy = poly.mean(0)
+        # surface.corner_pads (the wrapper road_mask uses) hands the country to roadcorners.pads
+        fn_cp = surface.corner_pads
+        kw_u = {} if "country" not in inspect.signature(fn_cp).parameters else {"country": "US"}
+        kw_c = {} if "country" not in inspect.signature(fn_cp).parameters else {"country": "CA"}
+        pads_us = _pads_xy(frame, fn_cp(frame, cx - 40.0, cy - 40.0, 80.0, [feat], urban, None, **kw_u))
+        pads_ca = _pads_xy(frame, fn_cp(frame, cx - 40.0, cy - 40.0, 80.0, [feat], urban, None, **kw_c))
+        self.assertTrue(any(_inside(q, p) for p in pads_us), "surface.corner_pads misses the US fill")
+        self.assertFalse(any(_inside(q, p) for p in pads_ca), "non-US surface.corner_pads painted the US-only fill")
+        # surface.paint_roads passes country down to _corner_mask (ground paint and road mask)
+        seen = []
+        orig = surface._corner_mask
+
+        def spy(*a, **k):
+            seen.append(k.get("country"))
+            return orig(*a, **k)
+        surface._corner_mask = spy
+        try:
+            lat = np.asarray([[33.8855, 33.8855], [33.8856, 33.8856]], np.float64)
+            lon = np.asarray([[-117.7744, -117.7743], [-117.7744, -117.7743]], np.float64)
+            kws = {} if "country" not in inspect.signature(surface.paint_roads).parameters else {"country": "US"}
+            surface.paint_roads(np.full(lat.shape, surface.GRASS, np.uint8), lat, lon, [feat], 0.5, urban, **kws)
+        finally:
+            surface._corner_mask = orig
+        self.assertIn("US", seen, "surface.paint_roads did not pass the tile country to its corner fills")
+
+    def test_ground_paint_has_extended_bare_bare_fill(self):
+        from test_roads import features
+        feat = features([[(10, 60), (110, 60), (210, 60)], [(110, 60), (110, 160)]],
+                        ["residential", "residential"], surfaces=[(0, "asphalt"), (1, "asphalt")],
+                        widths=[(0, 11.0), (1, 11.0)])
+        feat.attrs["osm_sidewalk_left"] = np.array(["separate", "yes"], object)
+        feat.attrs["osm_sidewalk_right"] = np.array(["yes", "separate"], object)
+        frame = __import__("test_roads").FRAME
+        urban = lambda la, lo: np.ones(np.shape(la), bool)  # noqa: E731
+        flat = lambda la, lo: np.zeros(np.shape(la))  # noqa: E731
+        walks, _rows = [], []
+        roads.build_tile(frame, 0, 0, [feat], flat, urban, walks=walks, country="US", left_hand=False)
+        key = frozenset((("id000", 1), ("id001", -1)))
+        bare = None
+        for w in walks:
+            if "corner" in w and w.get("kerb_only"):
+                rs = w["corner"].get("road_sides")
+                if rs and frozenset(tuple((str(f), int(sd)) for f, sd in rs)) == key:
+                    bare = w["corner"]
+        self.assertIsNotNone(bare, "extended bare/bare kerb-only corner missing")
+        arc = np.asarray(bare["arc"], np.float64)
+        nrm = np.asarray(bare["inward"], np.float64)
+        q = arc[len(arc) // 2, :2] - nrm[len(arc) // 2] * 0.5
+        US = _pads_xy(frame, _ground_pads(feat, frame, "US"))
+        self.assertTrue(any(_inside(q, p) for p in US),
+                        "ground paint has no fill behind the extended bare/bare corner")
+        base_pads = _ground_pads(feat, frame, None)
+        for cc in ("CA", "AU", "GB", "DE"):
+            self.assertTrue(_same_pads(_ground_pads(feat, frame, cc), base_pads),
+                            "non-US (%s) ground-paint pads changed for the bare/bare fixture" % cc)
 
 
 if __name__ == "__main__":

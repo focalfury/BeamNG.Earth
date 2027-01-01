@@ -223,6 +223,12 @@ TELEMETRY_CONSENT = 3           # telemetry.CONSENT_VERSION (the hello tells the
 _NO_PERF = perfstats.Collector()    # (a server object without one: tests' stand-ins)
 
 
+def _anchor_country(server, anchor):
+    """The anchor's road-rules country where the server has one (fakes in tests may not)."""
+    fn = getattr(server, "country", None)
+    return fn(anchor) if callable(fn) else None
+
+
 def _borders(server):
     """Whether the road rules' country (navgraph.country_at) asks the real borders first: where the regional scenery is
     on (--regional-poles, on by default), whose border data the server fetches at its start anyway; off, the nearest
@@ -6104,7 +6110,7 @@ class Server:
                 idx = surfacemod.paint_roads(idx, keep["lat"], keep["lon"], road_feats, heightmap.SQUARE,
                                              self.surface.urban, None if provisional else self.road_widths,
                                              blockworker._open_tunnels(g, keep), quick=provisional,
-                                             v3=(anchor.frame, self.surface))
+                                             v3=(anchor.frame, self.surface), country=_anchor_country(self, anchor))
             idx = surfacemod.paint_lots(idx, keep["lat"], keep["lon"], lots,
                                         blockworker._us_square_looks(anchor.frame)) if lots else idx
             if hasattr(self.surface, "paint_ground_pads"):
@@ -7429,7 +7435,7 @@ class Server:
             if roadsmod.ROADS_IN_GROUND and not quick:      # the carriageways in the ground (surface.photo_roads)
                 try:
                     rgb = surfacemod.paint_square(rgb, anchor.frame, x0, y0, size, self.surface, self.road_widths,
-                                                  pending=pending)
+                                                  pending=pending, country=_anchor_country(self, anchor))
                 except Exception as e:      # the photo stays as it is (not kept: rule K)
                     log.info("base photo %s: roads: %s", (anchor.id, cx, cy), e)
                     revisitmod.fault(here=True)
@@ -9063,7 +9069,8 @@ class Server:
                     return out
                 except Exception as e:      # (a pool in trouble: painted here)
                     log.debug("road faces of %s in a far-tile process: %s: %s", tile.key, type(e).__name__, e)
-            return surfacemod.paint_square(rgb, anchor.frame, *sq, self.surface, self.road_widths, pads=rings)
+            return surfacemod.paint_square(rgb, anchor.frame, *sq, self.surface, self.road_widths, pads=rings,
+                                           country=_anchor_country(self, anchor))
         except Exception as e:          # the photo as it is (not kept: rule K)
             log.debug("road faces of %s: %s", tile.key, e)
             revisitmod.fault(here=True)
@@ -9085,7 +9092,8 @@ class Server:
         try:
             x0, y0, _, _ = tile.bbox
             mask = surfacemod.road_mask(anchor.frame, *imagerymod.gutter_square(x0, y0, tile.size, px), mpx,
-                                        self.surface, self.road_widths, pads=self._pad_rings(pads))
+                                        self.surface, self.road_widths, pads=self._pad_rings(pads),
+                                        country=_anchor_country(self, anchor))
         except Exception as e:          # the tile without its asphalt layer (not kept: rule K)
             log.debug("road mask of %s: %s", tile.key, e)
             revisitmod.fault(here=True)

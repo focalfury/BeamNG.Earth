@@ -1102,6 +1102,16 @@ def _take_pads(fuel_pads):
         _s.surface.add_fuel_pads(fuel_pads or ())
 
 
+def _country_of(lat, lon):
+    """The road rules' country at (lat, lon) (navgraph.country_at: the server's borders choice and loaded airports)."""
+    try:
+        import navgraph
+        return navgraph.country_at(getattr(getattr(_s, "airports", None), "db", None), float(lat), float(lon),
+                                   getattr(_s, "regional_poles", "off") != "off")
+    except Exception:
+        return None
+
+
 def build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None, fuel_pads=None, provisional=False,
           ground_at=(0.0, 0.0), seat_kept=None):
     """_build, given up (pools.Abandoned) once a teleport leaves anchor aid (_abandon_check)."""
@@ -1280,7 +1290,7 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
             before = idx
             idx = surfacemod.paint_roads(idx, keep["lat"], keep["lon"], road_feats, heightmap.SQUARE,
                                          _s.surface.urban, None if provisional else _s.widths, _open_tunnels(g, keep),
-                                         quick=provisional, v3=(frame, _s.surface))
+                                         quick=provisional, v3=(frame, _s.surface), country=_country_of(lat, lon))
             if not (idx != before).any():   # (drawn roads over it, none painted: Discord's gravel mountain roads)
                 import roads as roadsmod
                 la0, la1 = float(np.min(keep["lat"])), float(np.max(keep["lat"]))
@@ -5590,7 +5600,7 @@ def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cac
         if roadsmod.ROADS_IN_GROUND:          # (earthd.Server.write_base)
             try:
                 rgb = surfacemod.paint_square(rgb, frame, x0, y0, size, getattr(_s, "surface", None), _s.widths,
-                                              pending=pending)
+                                              pending=pending, country=_country_of(lat, lon))
             except Exception as e:      # the photo stays as it is (not kept: rule K)
                 log.info("base photo: roads: %s", e)
                 revisit.fault(here=True)
@@ -5880,7 +5890,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
         if surfacemod.far_photo_roads(tile.size, px):
             try:
                 paint = surfacemod.square_paint_layers(frame, *sq, px, px, _paint_surface(), _s.widths,
-                                                       pads=pads or ())
+                                                       pads=pads or (), country=_country_of(lat, lon))
             except Exception as e:      # (no roads painted: not kept, rule K)
                 log.debug("road faces of %s: %s", tile.key, e)
                 revisit.fault(here=True)
@@ -5903,7 +5913,8 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             import surface as surfacemod
             # (the server's pads with the job; a helper's: none. The far pool's processes had no Surface, and the
             # textures made here went without their roads painted in)
-            rgb = surfacemod.paint_square(rgb, frame, *sq, _paint_surface(), _s.widths, pads=pads or ())
+            rgb = surfacemod.paint_square(rgb, frame, *sq, _paint_surface(), _s.widths, pads=pads or (),
+                                          country=_country_of(lat, lon))
         except Exception as e:      # (no roads painted: not kept, rule K)
             log.debug("road faces of %s: %s", tile.key, e)
             revisit.fault(here=True)
@@ -5912,7 +5923,8 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
         try:
             import surface as surfacemod
             # (the job's pad snapshot, as the photo's: the one in its key, tq276)
-            m = surfacemod.road_mask(frame, *sq, mask[1], _paint_surface(), _s.widths, pads=pads or ())
+            m = surfacemod.road_mask(frame, *sq, mask[1], _paint_surface(), _s.widths, pads=pads or (),
+                                     country=_country_of(lat, lon))
         except Exception as e:      # (no road mask: not kept, rule K)
             log.debug("road mask of %s: %s", tile.key, e)
             revisit.fault(here=True)
@@ -5958,7 +5970,8 @@ def far_paint(lat, lon, x0, y0, size, rgb, pads):
     if surf is None:
         return rgb, 0, 0
     with revisit.scope() as b:
-        out = surfacemod.paint_square(rgb, geodesy.EnuFrame(lat, lon), x0, y0, size, surf, _s.widths, pads=pads or ())
+        out = surfacemod.paint_square(rgb, geodesy.EnuFrame(lat, lon), x0, y0, size, surf, _s.widths, pads=pads or (),
+                                      country=_country_of(lat, lon))
     # (incomplete without a count of its own: a fault of a thread no scope covers, this process's Surface fetching in
     # the background meanwhile; told as one)
     return out, b.n if b.complete or b.n or b.lidar else 1, b.lidar

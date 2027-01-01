@@ -4675,6 +4675,44 @@ def _us_kerb_only_sides(spec, feats, i, left_hand):
     return tuple(side for side in raised_kerb_sides(feats, i) if side not in attached)
 
 
+def us_side_states(entries, country, left_hand=False):
+    """US town streets' per-side curb state (FULL / BARE / NONE) and the town street ids, from
+    [(fid, feats, i, spec)]: the same condition, attached-sidewalk test and raised-kerb test as build_tile and
+    roadcorners.curb_corners use. Non-US returns ({}, set())."""
+    states, town = {}, set()
+    if country != "US":
+        return states, town
+    for fid, feats, i, spec in entries:
+        suburban = spec.urban and spec.kind == "paved" and not has_median(spec)
+        us_street = (suburban and not spec.link and not limited_access(spec)
+                     and not is_ring(feats, i)
+                     and (spec.cls in US_KERB_CLASSES
+                          or (spec.cls == "trunk" and (not spec.oneway or _arterial(spec)))))
+        if not us_street:
+            continue
+        town.add(fid)
+        attached = set(walk_sides(spec, left_hand)) if has_sidewalks(spec) else set()
+        if spec.street is not None:
+            attached = {side for side, _ in spec.street.walks()}
+        bare = set(_us_kerb_only_sides(spec, feats, i, left_hand))
+        states[fid] = {side: ("FULL" if side in attached else "BARE" if side in bare else "NONE")
+                       for side in (1, -1)}
+    return states, town
+
+
+def us_sides_of(us_states, fid, sp):
+    """junctions.find's sides_of callback for US per-side states."""
+    st = us_states.get(fid)
+    if st is None:
+        return None
+    out = []
+    for side in (1, -1):
+        v = st[side]
+        out.append((2, SEPARATE_KERB_W, None, None) if v == "BARE" else
+                   (1, 0.0, None, None) if v == "NONE" else (0, 0.0, None, None))
+    return out
+
+
 
 
 UNBUILT_SHARE = 0.5     # a feature Overture flags is_under_construction over this share of its length is not built
@@ -18496,202 +18534,138 @@ def _us_line_x(p, d, q, e):
     return np.array([p[0] + t * d[0], p[1] + t * d[1]], np.float64)
 
 
-def _us_bend_outer(roads, seen, us_states, us_town, corners):
-    """Outer (reflex) corner joins for US town two-branch end-to-end bends: [dict(node, sides, corner, fids,
-    widths)]. The junctions kernel gives only the acute inner return; here the two outer curb lines are joined with a
-    mitre and their sidewalk/kerb widths tapered between them."""
+def _us_bend_outer(roads, seen, us_states, us_town, corners, extra_corners=()):
+    """US town curb/sidewalk/gutter joins across a road-end node's unused sides: the outer/reflex side of a two-road
+    bend or Y, and the straight-through continuation (and full/bare transition) of a street split into Overture
+    features. Each join is a mitre corner (none when the two ends already meet at one point) plus the sides whose
+    runs and gutters build_tile extends and snaps to it. Returns [dict(node, sides, corner (or None), bare, fids,
+    specs)]. The three-branch (T) far side and the outer side of a Y are exactly the sides no junctions.find corner
+    uses; the kernel leaves them open."""
     import junctions as _j
     _BARE_W = SEPARATE_KERB_W
     if not us_town:
         return []
     rows = {fid: (spec, np.asarray(pts, np.float64)) for fid, spec, pts, _l in roads
-            if fid in us_town and len(pts) >= 2}
+            if fid in us_town and len(pts) >= 2 and float(spec.width) > 0.0}
     if len(rows) < 2:
         return []
-    ends = {}
-    for fid, (spec, pts) in rows.items():
-        for which, idx, prev in ((0, 0, 1), (-1, len(pts) - 1, len(pts) - 2)):
-            ends.setdefault(fid, []).append((which, idx, prev, pts[idx, :2], pts[prev, :2]))
-    out = []
-    seen_pairs = set()
-    for fa in sorted(rows):
-        for fb in sorted(rows):
-            if fa >= fb:
+    tol = 2.0 * _j.NODE_TOL + 0.5
+    ends = []
+    for fid in sorted(rows):
+        spec, pts = rows[fid]
+        for idx, prev in ((0, 1), (len(pts) - 1, len(pts) - 2)):
+            u = pts[prev, :2] - pts[idx, :2]
+            ln = float(np.hypot(*u))
+            if ln < 0.2:
                 continue
-            speca, ptsa = rows[fa]
-            specb, ptsb = rows[fb]
-            for ea in ends[fa]:
-                for eb in ends[fb]:
-                    if float(np.hypot(*(ea[3] - eb[3]))) > 2.0 * _j.NODE_TOL + 0.5:
-                        continue
-                    node = 0.5 * (ea[3] + eb[3])
-                    # each road must have only this one endpoint here (not a loop passing through)
-                    other_pts_a = [q for q in ends[fa] if q is not ea]
-                    other_pts_b = [q for q in ends[fb] if q is not eb]
-                    if any(float(np.hypot(*(q[3] - node))) < 3.0 for q in other_pts_a + other_pts_b):
-                        continue
-                    ua = ea[4] - ea[3]
-                    ub = eb[4] - eb[3]
-                    na = float(np.hypot(*ua))
-                    nb = float(np.hypot(*ub))
-                    if na < 0.2 or nb < 0.2:
-                        continue
-                    ua, ub = ua / na, ub / nb
-                    straight = float(np.dot(-ua, ub)) > math.cos(math.radians(15.0))
-                    if straight:
-                        # a near-straight continuation (OSM ways split at a node): join a FULL + BARE side
-                        # transition with a tapered mitre piece; same-state sides keep their runs / join_walk_ends
-                        qd = {}
-                        for f, e in ((fa, ea), (fb, eb)):
-                            spec = rows[f][0]
-                            pts = rows[f][1]
-                            idx = e[1]
-                            for sd in (1, -1):
-                                poly = offset_polyline(pts, sd * spec.width / 2.0)
-                                Q = poly[idx, :2]
-                                d = (poly[-2, :2] - poly[-1, :2]) if idx == len(pts) - 1 else \
-                                    (poly[1, :2] - poly[0, :2])
-                                ln = float(np.hypot(*d))
-                                d = d / ln if ln > 1e-9 else -e[4] + e[3]
-                                nrm = (Q - pts[idx, :2]) / (spec.width / 2.0)
-                                w = float(spec.walk) if us_states[f][sd] == "FULL" else \
-                                    _BARE_W if us_states[f][sd] == "BARE" else 0.0
-                                qd[(f, sd)] = dict(fid=f, side=int(sd), Q=Q, d=d, n=nrm, w=w,
-                                                   z=float(pts[idx, 2]), spec=spec)
-                        used_sides = set()
-                        for cc in corners:
-                            rs2 = cc.get("road_sides")
-                            if not rs2:
-                                continue
-                            mid2 = np.asarray(cc["arc"], np.float64)[len(cc["arc"]) // 2, :2]
-                            if float(np.hypot(*(mid2 - node))) <= 30.0:
-                                used_sides.update((a, int(b)) for a, b in rs2)
-                        for sa in (1, -1):
-                            A0 = qd[(fa, sa)]
-                            sb = max((1, -1), key=lambda sv: float(np.dot(A0["n"], qd[(fb, sv)]["n"])))
-                            B0 = qd[(fb, sb)]
-                            if (fa, sa) in used_sides or (fb, sb) in used_sides:
-                                continue                # this side ends at a junction corner, not straight through
-                            if A0["w"] <= 0.0 or B0["w"] <= 0.0:
-                                continue
-                            if (A0["w"] > _BARE_W + 1e-6) == (B0["w"] > _BARE_W + 1e-6):
-                                continue                # only a FULL/BARE transition piece
-                            key2 = (fa, sb, sa, tuple(np.round(node, 2)))
-                            if key2 in seen_pairs:
-                                continue
-                            seen_pairs.add(key2)
-                            A, B = A0, B0
-                            midAB = 0.5 * (A["Q"] + B["Q"])
-                            M = _us_line_x(A["Q"], A["d"], B["Q"], B["d"])
-                            if M is None or float(np.hypot(*(M - midAB))) > max(2.0 * max(A["w"], B["w"]) + 2.0, 8.0):
-                                M = midAB
-                            nm = A["n"] + B["n"]
-                            ln = float(np.hypot(*nm))
-                            nm = nm / ln if ln > 1e-6 else np.array([-A["d"][1], A["d"][0]], np.float64)
-                            zm = 0.5 * (A["z"] + B["z"])
-                            eA = A["Q"] + A["n"] * A["w"]
-                            eB = B["Q"] + B["n"] * B["w"]
-                            O = _us_line_x(eA, A["d"], eB, B["d"])
-                            if O is None or float(np.hypot(*(O - M))) > max(4.0 * max(A["w"], B["w"]), 8.0):
-                                O = 0.5 * (eA + eB)
-                            arc = np.array([[A["Q"][0], A["Q"][1], A["z"]],
-                                            [M[0], M[1], zm],
-                                            [B["Q"][0], B["Q"][1], B["z"]]], np.float64)
-                            inward = np.array([A["n"], nm, B["n"]], np.float64)
-                            outer_pts = [(float(eB[0]), float(eB[1]), B["z"]),
-                                         (float(O[0]), float(O[1]), zm),
-                                         (float(eA[0]), float(eA[1]), A["z"])]
-                            corner = {"arc": arc, "inward": inward, "outer": outer_pts, "fill": None,
-                                      "road_sides": ((A["fid"], A["side"]), (B["fid"], B["side"]))}
-                            out.append({"node": node, "sides": ((A["fid"], A["side"]), (B["fid"], B["side"])),
-                                        "corner": corner, "bare": False, "fids": (A["fid"], B["fid"]),
-                                        "specs": (A["spec"], B["spec"])})
-                        continue
-                    others = False
-                    for fc, (specc, ptsc) in rows.items():
-                        if fc in (fa, fb):
-                            continue
-                        if len(ptsc) >= 2 and float(np.min(np.hypot(*(ptsc[:, :2] - node).T))) < 2.0 * _j.NODE_TOL + 0.5:
-                            others = True
-                            break
-                    if others:
-                        continue
-                    key = (fa, fb, tuple(np.round(node, 2)))
-                    if key in seen_pairs:
-                        continue
-                    # geometry left-of-travel side for road a arriving, road b leaving
-                    lin_a = 1 if ea[0] == -1 else -1
-                    lout_b = -1 if eb[0] == -1 else 1
-                    cr = float((-ua[0]) * ub[1] - (-ua[1]) * ub[0])
-                    if cr > 0:
-                        inner = ((fa, lin_a), (fb, lout_b))
-                    else:
-                        inner = ((fa, -lin_a), (fb, -lout_b))
-                    # prefer the kernel's own inner corner side pair when present near this node
-                    for c in corners:
-                        rs = c.get("road_sides")
-                        if not rs or {rs[0][0], rs[1][0]} != {fa, fb}:
-                            continue
-                        mid = np.asarray(c["arc"], np.float64)[len(c["arc"]) // 2, :2]
-                        if float(np.hypot(*(mid - node))) > 30.0:
-                            continue
-                        inner = ((rs[0][0], int(rs[0][1])), (rs[1][0], int(rs[1][1])))
-                        break
-                    outer = ((inner[0][0], -inner[0][1]), (inner[1][0], -inner[1][1]))
-                    st_a = us_states.get(fa, {}).get(outer[0][1]) if outer[0][0] == fa else \
-                        us_states.get(fa, {}).get(outer[1][1])
-                    st_b = us_states.get(fb, {}).get(outer[0][1]) if outer[0][0] == fb else \
-                        us_states.get(fb, {}).get(outer[1][1])
-                    if st_a not in ("FULL", "BARE") or st_b not in ("FULL", "BARE"):
-                        continue
-                    seen_pairs.add(key)
-                    # per-road outer side geometry
-                    qkeys = []
-                    for key2 in outer:
-                        f, sd = key2
-                        spec, pts = rows[f]
-                        e = ea if f == fa else eb
-                        idx = e[1]
-                        poly = offset_polyline(pts, sd * spec.width / 2.0)
-                        Q = poly[idx, :2]
-                        # outward from node along road
-                        if idx == len(pts) - 1:
-                            d = poly[-2, :2] - poly[-1, :2]
-                        else:
-                            d = poly[1, :2] - poly[0, :2]
-                        ln = float(np.hypot(*d))
-                        if ln < 1e-6:
-                            d = e[4] - e[3]
-                            ln = float(np.hypot(*d))
-                        nrm = (Q - pts[idx, :2]) / (spec.width / 2.0)
-                        w = float(spec.walk) if us_states[f][sd] == "FULL" else _BARE_W
-                        qkeys.append(dict(fid=f, side=int(sd), Q=Q, d=d / ln, n=nrm, w=w, z=float(pts[idx, 2]),
-                                          spec=spec))
-                    A, B = qkeys
-                    M = _us_line_x(A["Q"], A["d"], B["Q"], B["d"])
-                    if M is None or float(np.hypot(*(M - node))) > 60.0:
-                        M = 0.5 * (A["Q"] + B["Q"])
-                    nm = A["n"] + B["n"]
-                    ln = float(np.hypot(*nm))
-                    nm = nm / ln if ln > 1e-6 else np.array([-A["d"][1], A["d"][0]], np.float64)
-                    zm = 0.5 * (A["z"] + B["z"])
-                    eA = A["Q"] + A["n"] * A["w"]
-                    eB = B["Q"] + B["n"] * B["w"]
-                    O = _us_line_x(eA, A["d"], eB, B["d"])
-                    if O is None or float(np.hypot(*(O - M))) > max(4.0 * max(A["w"], B["w"]), 8.0):
-                        O = M + nm * (0.5 * (A["w"] + B["w"]))
-                    arc = np.array([[A["Q"][0], A["Q"][1], A["z"]],
-                                    [M[0], M[1], zm],
-                                    [B["Q"][0], B["Q"][1], B["z"]]], np.float64)
-                    inward = np.array([A["n"], nm, B["n"]], np.float64)
-                    outer_pts = [(float(eB[0]), float(eB[1]), B["z"]),
-                                 (float(O[0]), float(O[1]), zm),
-                                 (float(eA[0]), float(eA[1]), A["z"])]
-                    corner = {"arc": arc, "inward": inward, "outer": outer_pts, "fill": None,
-                              "road_sides": ((A["fid"], A["side"]), (B["fid"], B["side"]))}
-                    out.append({"node": node, "sides": ((A["fid"], A["side"]), (B["fid"], B["side"])),
-                                "corner": corner, "bare": max(A["w"], B["w"]) <= _BARE_W + 1e-9,
-                                "fids": (A["fid"], B["fid"]), "specs": (A["spec"], B["spec"])})
+            ends.append({'fid': fid, 'spec': spec, 'pts': pts, 'idx': idx, 'node': pts[idx, :2].copy(), 'u': u / ln})
+    if len(ends) < 2:
+        return []
+    groups = []
+    for e in ends:
+        for g in groups:
+            if float(np.hypot(*(e['node'] - g['node']))) <= tol:
+                g['ends'].append(e)
+                break
+        else:
+            groups.append({'node': e['node'].copy(), 'ends': [e]})
+    out = []
+    for g in groups:
+        node = g['node']
+        fids_here = [e['fid'] for e in g['ends']]
+        # (a road with both ends at the node loops through it: not a road end to join)
+        valid = [e for e in g['ends'] if fids_here.count(e['fid']) == 1]
+        if len({e['fid'] for e in valid}) < 2:
+            continue
+        used = set()
+        for c in list(corners) + list(extra_corners):
+            rs = c.get('road_sides')
+            if not rs:
+                continue
+            mid = np.asarray(c['arc'], np.float64)[len(c['arc']) // 2, :2]
+            if float(np.hypot(*(mid - node))) <= 30.0:
+                used.update((str(f), int(sd)) for f, sd in rs)
+        info = []
+        for e in valid:
+            fid, spec, pts, idx = e['fid'], e['spec'], e['pts'], e['idx']
+            st = us_states.get(fid, {})
+            half = float(spec.width) / 2.0
+            for sd in (1, -1):
+                state = st.get(sd)
+                if state not in ('FULL', 'BARE'):
+                    continue
+                key = (fid, int(sd))
+                if key in used:
+                    continue
+                poly = offset_polyline(pts, sd * half)
+                Q = poly[idx, :2]
+                if idx == len(pts) - 1:
+                    d = poly[-2, :2] - poly[-1, :2]
+                else:
+                    d = poly[1, :2] - poly[0, :2]
+                ln = float(np.hypot(*d))
+                d = d / ln if ln > 1e-6 else e['u'].copy()
+                nrm = Q - pts[idx, :2]
+                ln2 = float(np.hypot(*nrm))
+                if ln2 < 1e-9:
+                    continue
+                nrm = nrm / ln2
+                w = float(spec.walk) if state == 'FULL' else _BARE_W
+                info.append({'fid': fid, 'side': int(sd), 'state': state, 'spec': spec, 'key': key,
+                             'Q': Q, 'd': d, 'n': nrm, 'w': w, 'z': float(pts[idx, 2]), 'u': e['u'],
+                             'hs': bool(has_sidewalks(spec))})
+        if len(info) < 2:
+            continue
+        cand = []
+        for i in range(len(info)):
+            for j in range(i + 1, len(info)):
+                A, B = info[i], info[j]
+                if A['fid'] == B['fid']:
+                    continue
+                if float(np.dot(A['u'], B['u'])) > -0.2:
+                    continue                    # same-direction branches (an acute merge): their corner is the kernel's
+                nd = float(np.dot(A['n'], B['n']))
+                if nd < 0.2:
+                    continue                    # opposite sides of the streets, not the same physical side
+                gap = float(np.hypot(*(A['Q'] - B['Q'])))
+                cand.append((nd - 0.001 * gap, i, j, A, B))
+        paired = set()
+        for _score, _i, _j, A, B in sorted(cand, key=lambda t: -t[0]):
+            if A['key'] in paired or B['key'] in paired:
+                continue
+            paired.update((A['key'], B['key']))
+            Q_A, Q_B = A['Q'], B['Q']
+            dA, dB = A['d'], B['d']
+            sep = float(np.hypot(*(Q_A - Q_B)))
+            midQ = 0.5 * (Q_A + Q_B)
+            M = _us_line_x(Q_A, dA, Q_B, dB)
+            if M is None or float(np.hypot(*(M - node))) > 60.0 or \
+                    float(np.hypot(*(M - midQ))) > max(2.0 * max(A['w'], B['w']) + 4.0, 30.0):
+                M = midQ
+            nm = A['n'] + B['n']
+            ln = float(np.hypot(*nm))
+            nm = nm / ln if ln > 1e-6 else np.array([-dA[1], dA[0]], np.float64)
+            zm = 0.5 * (A['z'] + B['z'])
+            eA = Q_A + A['n'] * A['w']
+            eB = Q_B + B['n'] * B['w']
+            O = _us_line_x(eA, dA, eB, dB)
+            if O is None or float(np.hypot(*(O - M))) > max(4.0 * max(A['w'], B['w']), 8.0):
+                O = 0.5 * (eA + eB)
+            if sep < 0.05 and float(np.hypot(*(M - midQ))) < 0.05:
+                corner = None                   # (the two sides meet at one cross-section point: no filler corner)
+            else:
+                arc = np.array([[Q_A[0], Q_A[1], A['z']],
+                                [M[0], M[1], zm],
+                                [Q_B[0], Q_B[1], B['z']]], np.float64)
+                inward = np.array([A['n'], nm, B['n']], np.float64)
+                outer_pts = [(float(eB[0]), float(eB[1]), B['z']),
+                             (float(O[0]), float(O[1]), zm),
+                             (float(eA[0]), float(eA[1]), A['z'])]
+                corner = {'arc': arc, 'inward': inward, 'outer': outer_pts, 'fill': None,
+                          'road_sides': ((A['fid'], A['side']), (B['fid'], B['side']))}
+            out.append({'node': node, 'sides': ((A['fid'], A['side']), (B['fid'], B['side'])),
+                        'corner': corner, 'bare': max(A['w'], B['w']) <= _BARE_W + 1e-9,
+                        'fids': (A['fid'], B['fid']), 'specs': (A['spec'], B['spec'])})
     return out
 
 
@@ -18804,10 +18778,10 @@ def _us_snap_corners(corners, runs):
             for rn in runs_by.get((key[0], key[1]), ()):
                 curb, out = _s.run_geometry(np.asarray(rn["pts"], np.float64), rn["side"], rn["w"])
                 for end_i, flag_i in ((0, 0), (-1, 1)):
-                    if not rn["j"][flag_i]:
-                        continue
                     q = curb[end_i, :2]
                     d = float(np.hypot(*(q - arc[i, :2])))
+                    if not rn["j"][flag_i] and d > 2.5:
+                        continue                    # (a blocker-cut end this near the tangent is the same join)
                     if best is None or d < best[0]:
                         best = (d, q, out[end_i], float(rn["w"]))
             if best is None or best[0] > 12.0:
@@ -19249,7 +19223,10 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     outer_bends = []
     outer_bend_ctx = {}
     if walks is not None and line_country == "US" and us_states:
-        outer_bends = _us_bend_outer(roads, seen, us_states, us_town, corners)
+        import roadcorners as _rc
+        rings_s = {fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}
+        bare_corners = _rc.find(roads, box, rings_s, bare_sides=us_bare) if us_bare else []
+        outer_bends = _us_bend_outer(roads, seen, us_states, us_town, corners, bare_corners)
         for b in outer_bends:
             for key in b["sides"]:
                 outer_bend_ctx.setdefault(key, []).append(b["node"])
@@ -19260,7 +19237,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             if c.get("road_sides"):
                 us_snap_corners.append(c)
         for b in outer_bends:
-            us_snap_corners.append(b["corner"])
+            if b.get("corner") is not None:
+                us_snap_corners.append(b["corner"])
     teeth = []                                  # Sweden's give-way lines (markings.give_way_lines), M16's squares;
                                                 # Germany's Wartelinie (markings.wait_lines)
     zebras = []                                 # ... and its crossings, which a road's lines stop at (secrossings.place)
@@ -19403,7 +19381,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     if walks is not None:
         cornered = _cornered(jcuts, roads)
         corner_ctx = None
-        bend_corners = [b["corner"] for b in outer_bends]
+        bend_corners = [b["corner"] for b in outer_bends if b.get("corner") is not None]
         return_corners = list(corners) + bend_corners
         for c in list(corners) + bend_corners:  # each corner / crosswalk made by the tile it is in
             p = c["arc"][len(c["arc"]) // 2]
@@ -19929,7 +19907,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                             chunks.append(chunk)
                             added.add(id(chunk))
             # close any small gap between a straight gutter's jcut end and the corner arc's gutter end
-            used = set()
+            touched = set()
             for c in us_gutter_corners:
                 arc = np.asarray(c["arc"], np.float64)
                 inward = np.asarray(c["inward"], np.float64)
@@ -19944,7 +19922,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                         want = (str(k_[0]), int(k_[1]))
                     best = None
                     for ch in chunks:
-                        if ch.get("m") != GUTTER["m"] or id(ch) in added or id(ch) in used:
+                        if ch.get("m") != GUTTER["m"] or id(ch) in added:
                             continue
                         if want is not None and gutter_keys.get(id(ch)) != want:
                             continue
@@ -19952,14 +19930,16 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                         if len(npts) < 2:
                             continue
                         for end_i in (0, -1):
+                            if (id(ch), end_i) in touched:
+                                continue
                             q = npts[end_i, :2]
                             d = float(np.hypot(*(q - target)))
-                            if d < 5.0 and (best is None or d < best[0]):
+                            if d < 8.0 and (best is None or d < best[0]):
                                 best = (d, ch, end_i)
                     if best is None or best[0] < 0.005:
                         continue
                     _d, ch, end_i = best
-                    used.add(id(ch))
+                    touched.add((id(ch), end_i))
                     pts = [list(map(float, q)) for q in ch["n"]]
                     tp = [round(float(target[0]), 3), round(float(target[1]), 3),
                           pts[end_i][2] if len(pts[end_i]) >= 3 else 0.0]
@@ -19968,6 +19948,62 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                     else:
                         pts.insert(0, tp)
                     ch["n"] = pts
+            # a through side with no corner at the node (a T junction's far side, a street split into Overture
+            # features): connect two unattached gutter ends of the same side across the node
+            uj_nodes = [np.asarray(c["arc"], np.float64)[len(c["arc"]) // 2, :2] for c in us_gutter_corners]
+            for cl in list(jcuts.values()) + list(flare_cuts.values()):
+                for cut in cl:
+                    uj_nodes.append(np.asarray(cut[0], np.float64)[:2])
+            for c in kerb_corners:
+                for cut in c.get("edge_cuts", ()):
+                    uj_nodes.append(np.asarray(cut[0], np.float64)[:2])
+            for b in outer_bends:
+                uj_nodes.append(np.asarray(b["node"], np.float64)[:2])
+            if uj_nodes:
+                uj = np.asarray(uj_nodes, np.float64)
+                eps_by_key = {}
+                for ch in chunks:
+                    if ch.get("m") != GUTTER["m"] or id(ch) in added:
+                        continue
+                    key = gutter_keys.get(id(ch))
+                    if key is None:
+                        continue
+                    npts = np.asarray(ch["n"], np.float64)
+                    if len(npts) < 2:
+                        continue
+                    for end_i in (0, -1):
+                        if (id(ch), end_i) in touched:
+                            continue
+                        eps_by_key.setdefault(key, []).append((id(ch), end_i, npts[end_i].copy(), ch))
+                done = set()
+                for key, eps in eps_by_key.items():
+                    for i in range(len(eps)):
+                        ci, ei, qi, chi = eps[i]
+                        if (ci, ei) in done:
+                            continue
+                        best = None
+                        for j in range(i + 1, len(eps)):
+                            cj, ej, qj, chj = eps[j]
+                            if cj == ci or (cj, ej) in done:
+                                continue
+                            L = float(np.hypot(*(qj[:2] - qi[:2])))
+                            if L < 0.005 or L > 12.0:
+                                continue
+                            mid = 0.5 * (qi[:2] + qj[:2])
+                            if float(np.min(np.hypot(uj[:, 0] - mid[0], uj[:, 1] - mid[1]))) > 15.0:
+                                continue
+                            if best is None or L < best[0]:
+                                best = (L, cj, ej, qj, chj)
+                        if best is None:
+                            continue
+                        L, cj, ej, qj, chj = best
+                        done.add((ci, ei))
+                        done.add((cj, ej))
+                        seg = np.array([[float(qi[0]), float(qi[1]), float(qi[2])],
+                                        [float(qj[0]), float(qj[1]), float(qj[2])]], np.float64)
+                        ch = _chunk(GUTTER, GUTTER["w"], seg)
+                        chunks.append(ch)
+                        gutter_keys[id(ch)] = key
         if walks is not None and pole_profile is not None:
             import poleprofiles
             european = poleprofiles.europe_selector(pole_profile, frame)

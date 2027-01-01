@@ -1399,10 +1399,15 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
     an attached sidewalk, respecting `kerb=no`/`flush`. Junctions choose corners by each side's state
     (`FULL` sidewalk, `BARE` curb, `NONE`): full/full and full/bare corners come from `junctions.find` with
     per-side widths, bare/bare returns stay with `roadcorners` (extended to sides of streets that have a
-    sidewalk on the opposite side), and a 2-branch end-to-end bend also gets its outer/reflex side joined
-    (and near-straight full/bare continuations tapered). Curb arcs are snapped to the runs' curb/back edges,
-    corner gutters close the gutter ends, and US gutter arcs follow the corner curb. Non-US output is
-    unchanged (AU keeps its first branch, 0.10 m height and gravel-edge suppression).
+    sidewalk on the opposite side), and the sides no kernel corner uses (a 2-branch end-to-end bend's
+    outer/reflex side, a Y's outer side, and a T junction's or split street's straight-through continuation)
+    are joined with mitre corners, extending their runs and gutters to the node. Curb arcs are snapped to
+    the runs' curb/back edges, corner gutters close the gutter ends, unattached gutter ends of a side join
+    across the node, and US gutter arcs follow the corner curb. The ground-paint and road-mask corner-fill
+    paths (`surface.paint_roads` / `corner_pads` / `road_mask`, `paintlist`) pass the tile's country down
+    so the same curb-return fill polygons are painted into the ground when `ROADS_IN_GROUND=1` (non-US
+    tiles keep the legacy pads). Non-US output is unchanged (AU keeps its first branch, 0.10 m height and
+    gravel-edge suppression).
   - **Curb returns.** Between neighbouring branches with sidewalks meeting at 35-150 degrees, a
     5 m radius arc tangent to both curb lines. Sidewalks and gutters are cut exactly at the tangent
     points (a cross-section square to the road, interpolated, uncapped). A corner piece

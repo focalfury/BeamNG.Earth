@@ -112,10 +112,10 @@ def find(rows, bounds=None, rings=(), ground=False, bare_sides=None):
     if bare_sides is None:
         ok = _candidate(rings, ground)
     else:
-        base = _candidate(rings, ground)
-
         def ok(fid, sp):
-            return base(fid, sp) and any((fid, sd) in bare_sides for sd in (1, -1))
+            # (US bare kerb sides: a road with a sidewalk on the other side joins its bare side here too)
+            return _paved(sp) and fid not in rings and not (ground and sp.cls == "service") \
+                and any((fid, sd) in bare_sides for sd in (1, -1))
     keep = relevant(rows, rings, ground, ok)
     if not keep:
         return []
@@ -175,7 +175,42 @@ def ring_ids(feats):
     return {str(feats.ids[i]) for i in range(len(feats)) if roads.is_ring(feats, i)}
 
 
-def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=None, lonlat_bounds=None):
+def _us_context(cells, specs, country, left_hand):
+    """{country, left_hand, us_states, us_town} for country == "US", else None; the cells' first feature per id as
+    roads.build_tile reads them."""
+    import roads
+    if country != "US":
+        return None
+    entries, seen = [], set()
+    for feats, fspecs in zip(cells, specs):
+        ids = feats.ids.tolist()
+        for i, sp in enumerate(fspecs):
+            if sp is None:
+                continue
+            fid = str(ids[i])
+            if fid in seen:
+                continue
+            seen.add(fid)
+            entries.append((fid, feats, i, sp))
+    us_states, us_town = roads.us_side_states(entries, country, left_hand)
+    return {"country": country, "left_hand": bool(left_hand), "us_states": us_states, "us_town": us_town}
+
+
+def _make_entry(cells, specs, frame, bounds, anchor, left_hand, country):
+    import roads
+    rows, rings = _rows(cells, specs, frame, bounds, anchor)
+    us = _us_context(cells, specs, country, left_hand)
+    bare = None
+    if us is not None:
+        us_bare = {(fid, side) for fid, st in us["us_states"].items() for side, v in st.items() if v == "BARE"}
+        if us_bare:
+            bare = us_bare
+    corners = find(rows, bounds, rings, bare_sides=bare)
+    ctx = {"rings": rings, "us": us}
+    return _with_ends([frame, rows, corners, None, ctx], rows, frame, cells)
+
+
+def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=None, lonlat_bounds=None, country=None):
     """[frame, rows, corners] of road Features cells (kept: _CACHE; one build for concurrent askers). Pure in the
     cells' specs (a bus station's drive lanes are the map's roads there too since tq410: no station state in the key)."""
     import roads
@@ -183,7 +218,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
     import revisit
     cells = tuple(f for f in cells if f is not None and len(f))
     if not cells:
-        return [None, [], []]
+        return [None, [], [], None, None]
     anchor = frame is not None
     if frame is None:
         lon, lat = cells[0].lonlat[0]
@@ -202,11 +237,10 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         # (specs made short of an input, the land cover still loading: their corners neither kept nor taken from the
         # cache, whose key (the specs memo's identity) stays the same when whole specs fill that memo later; the
         # caller's build already has the faults)
-        rows, rings = _rows(cells, specs, frame, bounds, anchor)
-        return _with_ends([frame, rows, find(rows, bounds, rings)], rows, frame, cells)
+        return _make_entry(cells, specs, frame, bounds, anchor, left_hand, country)
     memos = tuple(f.__dict__.get("_road_specs") for f in cells)
     key = (tuple((id(f), id(m)) for f, m in zip(cells, memos)), frame.lat0, frame.lon0, frame.h0, urban, widths,
-           bool(left_hand), bounds)
+           bool(left_hand), bounds, country)
     with _LOCK:
         saved = _CACHE.get(key)
         if saved is not None:
@@ -226,8 +260,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         return entry
     try:
         with revisit.scope() as b:
-            rows, rings = _rows(cells, specs, frame, bounds, anchor)
-            entry = _with_ends([frame, rows, find(rows, bounds, rings)], rows, frame, cells)
+            entry = _make_entry(cells, specs, frame, bounds, anchor, left_hand, country)
         short = not b.complete
         with _LOCK:
             if not short:           # (only a whole build is kept)
@@ -331,17 +364,18 @@ def _rows(cells, specs, frame, bounds=None, anchor=True):
     return rows, rings
 
 
-def source(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=None):
+def source(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=None, country=None):
     """(frame, rows, corners) of road Features cells."""
-    return tuple(_entry(cells, urban, widths, frame, left_hand, bounds=bounds)[:3])
+    return tuple(_entry(cells, urban, widths, frame, left_hand, bounds=bounds, country=country)[:3])
 
 
-def pads(cells, urban=None, widths=None, frame=None, bounds=None, lonlat_bounds=None, grow=0.0, curbs=False):
+def pads(cells, urban=None, widths=None, frame=None, bounds=None, lonlat_bounds=None, grow=0.0, curbs=False,
+         country=None):
     """The corners' fills as (lat (k,), lon (k,)) pads (surface.paint_pads / photo_pads / pads_mask), their arcs grown
     outward by grow m (the roads' own paint reaches past their edges). bounds (x0, y0, x1, y1) in frame or lonlat_bounds
     (lon0, lat0, lon1, lat1): the corners that may reach it (more may come). curbs: include curb-return fills from
     the same entry, so a failed drive read is not retried halfway through a ground paint or mask request."""
-    entry = _entry(cells, urban, widths, frame, bounds=bounds, lonlat_bounds=lonlat_bounds)
+    entry = _entry(cells, urban, widths, frame, bounds=bounds, lonlat_bounds=lonlat_bounds, country=country)
     frame, _rows_, corners = entry[:3]
     if curbs:
         corners = corners + curb_corners(entry)
@@ -377,12 +411,33 @@ def curb_corners(entry):
     import roads
     import islands
     with _LOCK:
-        if len(entry) > 3:
+        if len(entry) > 3 and entry[3] is not None:
             return entry[3]
     rows = entry[1]
+    ctx = entry[4] if len(entry) > 4 else None
+    us = ctx.get("us") if ctx else None
     out = []
     if rows:
-        corners = junctions.find(rows, roads.has_sidewalks, None)[0]
+        if us and us["us_states"]:
+            us_states, us_town = us["us_states"], us["us_town"]
+            country, lh = us["country"], us["left_hand"]
+            us_spec_walk = {}
+            for fid, sp, _p, _l in rows:
+                if fid in us_town:
+                    us_spec_walk[id(sp)] = any(v != "NONE" for v in us_states[fid].values())
+
+            def has_walk(sp):
+                v = us_spec_walk.get(id(sp))
+                return roads.has_sidewalks(sp) if v is None else v
+
+            corners, jcuts, crosswalks, jramps, jlines, _jint = junctions.find(
+                rows, has_walk, None, left_hand=lh,
+                single_lane=roads._single_lane_fn(country, rows[0][3] if rows else None),
+                sides_of=lambda fid, sp: roads.us_sides_of(us_states, fid, sp))
+            corners, _jc, _cw, _jr, _jl = roads._us_filter_junctions(
+                corners, jcuts, jramps, jlines, crosswalks, rows, us_states, us_town)
+        else:
+            corners = junctions.find(rows, roads.has_sidewalks, None)[0]
         isl = islands.find(rows, rings=False) if corners else []
         rounds = []             # (centre, how far from it a corner is still at it) of the round rings
         for f in isl:
@@ -397,14 +452,16 @@ def curb_corners(entry):
                 continue
             out.append(c)
     with _LOCK:
-        if len(entry) == 3:
+        if len(entry) > 3:
+            entry[3] = out
+        else:
             entry.append(out)
         return entry[3]
 
 
-def curb_pads(cells, urban=None, widths=None, frame=None, bounds=None, lonlat_bounds=None, grow=0.0):
+def curb_pads(cells, urban=None, widths=None, frame=None, bounds=None, lonlat_bounds=None, grow=0.0, country=None):
     """pads' (lat, lon) fills of the curb returns (curb_corners) that may reach bounds."""
-    entry = _entry(cells, urban, widths, frame, bounds=bounds, lonlat_bounds=lonlat_bounds)
+    entry = _entry(cells, urban, widths, frame, bounds=bounds, lonlat_bounds=lonlat_bounds, country=country)
     if entry[0] is None:
         return []
     frame = entry[0]

@@ -283,7 +283,8 @@ ROAD_EDGE_M = 0.5 * heightmap.SQUARE  # m past a carriageway's edge its material
 
 
 @profile_step('Surface road paint')
-def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, extra=(), quick=False, v3=None):
+def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, extra=(), quick=False, v3=None,
+                country=None):
     """idx (material per sample, [row, col], as classify gives it) with the roads of feats_list (the
     "roads" Features of the cells around) drawn in at their width: ROAD_MATERIAL by surface kind.
     lat / lon: the samples' positions; square: m between samples; urban_fn: as roads.road_specs (the
@@ -496,7 +497,7 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
     lonlat_bounds = (float(np.min(lon)), float(np.min(lat)), float(np.max(lon)), float(np.max(lat)))
     # (quick: a stand-in block's paint, no corners: their rows wait on the lidar decisions, quick_ground_parts)
     corner, corner_verge = (None, None) if quick else (
-        _corner_mask(feats_list, urban_fn, widths, lonlat_bounds, to_px, (h, w), grow)
+        _corner_mask(feats_list, urban_fn, widths, lonlat_bounds, to_px, (h, w), grow, country=country)
         for grow in (ROAD_EDGE_M, ROAD_EDGE_M + VERGE_M))
     if corner_verge is not None:
         v |= corner_verge
@@ -517,11 +518,11 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
     return out
 
 
-def _corner_mask(feats_list, urban_fn, widths, lonlat_bounds, to_px, shape, grow):
+def _corner_mask(feats_list, urban_fn, widths, lonlat_bounds, to_px, shape, grow, country=None):
     """The samples (bool (h, w), to_px: (lon, lat) -> (col, row)) inside the rounded corners of feats_list's junctions
     (roadcorners.pads, their arcs grown by grow m), or None (none on the grid)."""
     import roadcorners
-    pads = roadcorners.pads(feats_list, urban_fn, widths, lonlat_bounds=lonlat_bounds, grow=grow)
+    pads = roadcorners.pads(feats_list, urban_fn, widths, lonlat_bounds=lonlat_bounds, grow=grow, country=country)
     if not pads:
         return None
     h, w = shape
@@ -857,7 +858,7 @@ def _fill_island_photos(rgb, polys):
                                 has_roads=True)
 
 
-def photo_roads(rgb, frame, x0, y0, size, feats_list, urban_fn=None, widths=None, simple=False):
+def photo_roads(rgb, frame, x0, y0, size, feats_list, urban_fn=None, widths=None, simple=False, country=None):
     """The photo rgb (H x W x 3, row 0 = north, covering [x0, x0 + size] x [y0, y0 + size] of frame) with the
     carriageways of feats_list (road Features: roads.road_specs widths, ground parts only) painted in, antialiased, in
     the photo's own tone (PHOTO_ROAD_RGBA, PHOTO_ROAD_TONE). Roundabout footprints are filled with grass first so the
@@ -867,10 +868,11 @@ def photo_roads(rgb, frame, x0, y0, size, feats_list, urban_fn=None, widths=None
     second or two at speed: the junctions' corners were 1.3 s of its 2 s). Pure (a new array): paintlist.py, one
     native call (earthfast paint_photo) from the cells' paint lists."""
     import paintlist
-    return paintlist.paint(rgb, frame, x0, y0, size, feats_list, (), urban_fn, widths, simple=simple, steps={"roads"})
+    return paintlist.paint(rgb, frame, x0, y0, size, feats_list, (), urban_fn, widths, simple=simple, steps={"roads"},
+                           country=country)
 
 
-def corner_pads(frame, x0, y0, size, feats_list, urban_fn=None, widths=None):
+def corner_pads(frame, x0, y0, size, feats_list, urban_fn=None, widths=None, country=None):
     """The rounded corners (roadcorners.pads: curbless; roadcorners.curb_pads: the curb returns' fills) that may reach a
     photo square [x0, x0 + size]² of frame, their arcs grown by PHOTO_ROAD_EDGE_M as the roads' paint (a few metres of
     margin: the bounds are rounded out anyway)."""
@@ -878,7 +880,8 @@ def corner_pads(frame, x0, y0, size, feats_list, urban_fn=None, widths=None):
     if not feats_list:
         return []
     bounds = (x0 - 4.0, y0 - 4.0, x0 + size + 4.0, y0 + size + 4.0)
-    return roadcorners.pads(feats_list, urban_fn, widths, frame, bounds=bounds, grow=PHOTO_ROAD_EDGE_M, curbs=True)
+    return roadcorners.pads(feats_list, urban_fn, widths, frame, bounds=bounds, grow=PHOTO_ROAD_EDGE_M, curbs=True,
+                            country=country)
 
 
 PHOTO_ROADS_PENDING = ("surface_roads",)
@@ -1044,7 +1047,8 @@ def far_snow_roads(size, px):
     return far_photo_roads(size, px)
 
 
-def paint_square(rgb, frame, x0, y0, size, surface, widths=None, simple=False, pending=None, pads=None):
+def paint_square(rgb, frame, x0, y0, size, surface, widths=None, simple=False, pending=None, pads=None,
+                 country=None):
     """photo_roads for a ground photo over [x0, x0 + size]² of frame with the roads of surface's cached cells (a
     Surface; never waits); as it was when its texels are coarser than PHOTO_ROADS_MAX_TEXEL or no cell is cached.
     Crop rows are painted first (photo_fields: dirt furrows, the photo left between them; a dirt road is left bare,
@@ -1054,11 +1058,12 @@ def paint_square(rgb, frame, x0, y0, size, surface, widths=None, simple=False, p
     simple: the carriageways alone (a stand-in photo). pads: the gas station pads [(lat, lon)] (the server's, handed
     to a far-tile process with the square); None: the surface's own (_square_pads)."""
     h, w = rgb.shape[:2]
-    layers = square_paint_layers(frame, x0, y0, size, w, h, surface, widths, simple, pending, pads)
+    layers = square_paint_layers(frame, x0, y0, size, w, h, surface, widths, simple, pending, pads, country=country)
     return rgb if layers is None else layers.paint(np.asarray(rgb, np.uint8))
 
 
-def square_paint_layers(frame, x0, y0, size, w, h, surface, widths=None, simple=False, pending=None, pads=None):
+def square_paint_layers(frame, x0, y0, size, w, h, surface, widths=None, simple=False, pending=None, pads=None,
+                        country=None):
     """Native paint inputs for the square, or None when there is nothing to paint."""
     if surface is None or size / max(w, 1) > PHOTO_ROADS_MAX_TEXEL:
         return None
@@ -1073,7 +1078,7 @@ def square_paint_layers(frame, x0, y0, size, w, h, surface, widths=None, simple=
         return None
     pavement = _photo_pavement(surface, frame, x0, y0, size, widths, w, h, pending) if roads else None
     return paintlist.prepare(frame, x0, y0, size, roads, lots, getattr(surface, "urban", None), widths,
-                           pads or (), simple=simple, pavement=pavement)
+                           pads or (), simple=simple, pavement=pavement, country=country)
 
 
 def unghost_square(rgb, frame, x0, y0, size, surface, widths=None):
@@ -1176,7 +1181,7 @@ def put_road_mask(texture_path, mask):
     return path
 
 
-def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=None, max_texel=None):
+def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=None, max_texel=None, country=None):
     """The built carriageways' coverage (px x px uint8, 255 on the road, antialiased) of a tile photo's square
     [x0, x0 + size]² (its gutter included: the mask lines up with it on UV0), or None (texels coarser than
     ROAD_MASK_MAX_TEXEL, no roads, no cell cached). corners: with the junctions' curb corners (corner_pads: 60 % of
@@ -1190,7 +1195,8 @@ def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=
     feats = _square_roads(frame, x0, y0, size, surface)
     pavement = _photo_pavement(surface, frame, x0, y0, size, widths, px, px) if feats else None
     got = _road_segments(frame, x0, y0, size, px, px, feats, surface.urban, widths, omit_v3=pavement is not None) if feats else None
-    corners = corners_mask(frame, x0, y0, size, px, corner_pads(frame, x0, y0, size, feats, surface.urban, widths)) \
+    corners = corners_mask(frame, x0, y0, size, px,
+                           corner_pads(frame, x0, y0, size, feats, surface.urban, widths, country=country)) \
         if feats and corners else None
     out = None
     if got is not None:

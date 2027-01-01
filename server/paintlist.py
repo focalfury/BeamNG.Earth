@@ -204,8 +204,8 @@ class _Set:
     server: kept in the revisit cache for the others (the far-tile processes paint side by side, each the same cells'
     first squares at a teleport: ten processes made every part ten times) and for the next visit."""
 
-    def __init__(self, frame, roads, lots, urban, widths, disk_key=None):
-        self.frame, self.urban, self.widths = frame, urban, widths
+    def __init__(self, frame, roads, lots, urban, widths, disk_key=None, country=None):
+        self.frame, self.urban, self.widths, self.country = frame, urban, widths, country
         # (a set of the map data's layers holds none of them: each call brings its own, view(); one keyed by its layers'
         # identity holds them, so that the ids stay theirs. Keeping them made the far-tile processes hold up to
         # PARTS_KEPT sets' layers past the map data's own memory limit)
@@ -323,7 +323,7 @@ class _Set:
         """What the part makers read: this set's frame, land cover and widths with this call's layers."""
         from types import SimpleNamespace
         return SimpleNamespace(frame=self.frame, roads=list(roads or ()), lots=list(lots or ()), urban=self.urban,
-                               widths=self.widths)
+                               widths=self.widths, country=self.country)
 
     def corners(self, x0, y0, size, roads):
         """The corner pads round the square (surface.corner_pads), per rounded bounds group (roadcorners' own)."""
@@ -334,7 +334,7 @@ class _Set:
             if got is not None:
                 self.corner_groups.move_to_end(key)
                 return got
-        name = ("corners",) + key
+        name = ("corners",) + ((self.country,) if self.country else ()) + key
         got = self._short(name)
         if got is not None:
             return got
@@ -445,11 +445,11 @@ def _clean(build):
     return got, b.complete
 
 
-def cell_set(frame, roads, lots=(), urban=None, widths=None):
+def cell_set(frame, roads, lots=(), urban=None, widths=None, country=None):
     """The _Set of these cells (kept for the next squares of the same cells)."""
     roads_k, lots_k = tuple(_cell_key(f) for f in roads), tuple(_cell_key(f) for f in lots)
     # (no bus station state in either key: the specs keep a station's drive lanes at the map's width, tq410)
-    key = (frame.lat0, frame.lon0, frame.h0, roads_k, lots_k, _callable_key(urban), _callable_key(widths))
+    key = (frame.lat0, frame.lon0, frame.h0, roads_k, lots_k, _callable_key(urban), _callable_key(widths), country)
     with _LOCK:
         got = _SETS.get(key)
         if got is not None:
@@ -460,11 +460,11 @@ def cell_set(frame, roads, lots=(), urban=None, widths=None):
     disk = None
     if all(k is None or k[0] != "id" for k in roads_k + lots_k):
         disk = (repr(float(frame.lat0)), repr(float(frame.lon0)), repr(float(frame.h0)), roads_k, lots_k,
-                urban is not None, widths is not None)
+                urban is not None, widths is not None, country)
     with _LOCK:
         got = _SETS.get(key)
         if got is None:
-            got = _SETS[key] = _Set(frame, roads, lots, urban, widths, disk)
+            got = _SETS[key] = _Set(frame, roads, lots, urban, widths, disk, country)
             while len(_SETS) > PARTS_KEPT:
                 _SETS.popitem(last=False)
         else:
@@ -585,7 +585,8 @@ def _build_corners(s, bounds):
     import surface as sf
     if not s.roads:
         return _polys_spec([])
-    pads = roadcorners.pads(s.roads, s.urban, s.widths, s.frame, bounds=bounds, grow=sf.PHOTO_ROAD_EDGE_M, curbs=True)
+    pads = roadcorners.pads(s.roads, s.urban, s.widths, s.frame, bounds=bounds, grow=sf.PHOTO_ROAD_EDGE_M, curbs=True,
+                            country=s.country)
     return _polys_spec(lonlat_polys(s.frame, pads))
 
 
@@ -662,20 +663,21 @@ def _build_fields(s):
 ALL = frozenset(("fields", "golf", "lots", "pads", "roads"))
 
 
-def paint(rgb, frame, x0, y0, size, roads, lots=(), urban=None, widths=None, pads=(), simple=False, steps=ALL, pavement=None):
+def paint(rgb, frame, x0, y0, size, roads, lots=(), urban=None, widths=None, pads=(), simple=False, steps=ALL, pavement=None,
+          country=None):
     """surface.paint_square's paint of the photo rgb (h x w x 3, row 0 north, over [x0, x0 + size]² of frame) with
     the road Features roads and the lot Features lots of its cells and the pads [(lat, lon)], in one native call
     (earthfast.paint_photo); steps: the parts painted (surface's photo_* helpers each paint one). A new array."""
-    layers = prepare(frame, x0, y0, size, roads, lots, urban, widths, pads, simple, steps, pavement)
+    layers = prepare(frame, x0, y0, size, roads, lots, urban, widths, pads, simple, steps, pavement, country=country)
     return layers.paint(np.asarray(rgb, np.uint8))
 
 
 def prepare(frame, x0, y0, size, roads, lots=(), urban=None, widths=None, pads=(), simple=False, steps=ALL,
-            pavement=None):
+            pavement=None, country=None):
     """Capture this square's paint inputs while its cached map cells are available."""
     fast.require(563, "PaintLayers")
     roads, lots = list(roads or ()), list(lots or ())
-    s = cell_set(frame, roads, lots, urban, widths)
+    s = cell_set(frame, roads, lots, urban, widths, country)
     v = s.view(roads, lots)
     kw = {}
     if not simple:

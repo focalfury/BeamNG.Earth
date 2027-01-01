@@ -1,4 +1,7 @@
-import argparse, json, math, os, sys, time
+import argparse, json, math, os, re, sys, time
+import xml.etree.ElementTree as ET
+import urllib.request
+import datetime
 import numpy as np
 
 ap = argparse.ArgumentParser()
@@ -6,6 +9,10 @@ ap.add_argument('--code', required=True)
 ap.add_argument('--cache', required=True)
 ap.add_argument('--json', required=True)
 ap.add_argument('--offline', action='store_true')
+ap.add_argument('--live-tags', action='store_true')
+ap.add_argument('--live-osm-xml', default=None)
+ap.add_argument('--live-osm-fetched-utc', default=None)
+ap.add_argument('--live-osm-bbox', default='-117.778,33.882,-117.770,33.891')
 a = ap.parse_args()
 sys.path.insert(0, os.path.join(os.path.abspath(a.code), 'server'))
 import mapdata, netfetch, mapcells, geodesy, roads, surface, sidewalks, islands
@@ -16,6 +23,97 @@ def in_scope(sp, feat, i):
     return (sp.urban and sp.kind == "paved" and not roads.has_median(sp) and not sp.link
             and not roads.limited_access(sp) and not roads.is_ring(feat, i)
             and (sp.cls in US_KERB_CLASSES or (sp.cls == "trunk" and (not sp.oneway or roads._arterial(sp)))))
+
+LIVE_TAG_ATTRS = {
+    'sidewalk': 'osm_sidewalk', 'sidewalk:left': 'osm_sidewalk_left', 'sidewalk:right': 'osm_sidewalk_right',
+    'sidewalk:both': 'osm_sidewalk_both', 'kerb': 'osm_kerb', 'kerb:left': 'osm_kerb_left',
+    'kerb:right': 'osm_kerb_right', 'kerb:both': 'osm_kerb_both',
+}
+
+def load_live_ways(path=None, bbox=None):
+    """{way id: {version, timestamp, changeset, tags}} + provenance from the OSM API map response."""
+    if path:
+        with open(path, 'rb') as fh:
+            data = fh.read()
+        src = {'xml': os.path.abspath(path)}
+        if a.live_osm_fetched_utc:
+            src['fetched_utc'] = a.live_osm_fetched_utc
+        else:
+            src['fetched_utc'] = datetime.datetime.fromtimestamp(os.path.getmtime(path), datetime.timezone.utc).isoformat()
+        src['url'] = 'https://api.openstreetmap.org/api/0.6/map?bbox=' + (bbox or a.live_osm_bbox)
+    else:
+        src = {'url': 'https://api.openstreetmap.org/api/0.6/map?bbox=' + bbox, 'bbox': bbox}
+        src['fetched_utc'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        req = urllib.request.Request(src['url'], headers={'User-Agent': 'BeamNG.Earth us_curbs_counts (MYE-219)'})
+        with urllib.request.urlopen(req, timeout=180) as r:
+            data = r.read()
+        src['bytes'] = len(data)
+    root = ET.fromstring(data)
+    ways = {}
+    for w in root.findall('way'):
+        tags = {t.attrib['k']: t.attrib['v'] for t in w.findall('tag')}
+        ways[w.attrib['id']] = {'version': int(w.attrib['version']), 'timestamp': w.attrib.get('timestamp'),
+                                'changeset': w.attrib.get('changeset'), 'tags': tags}
+    src['ways_in_bbox'] = len(ways)
+    return ways, src
+
+def feat_way_ids(feat, i):
+    ids = set()
+    for key in ('lane_osm_way',):
+        col = feat.attrs.get(key)
+        if col is not None:
+            v = str(col[i]).strip()
+            if v and v.lower() not in ('nan', 'none'):
+                for part in re.split(r'[;,]', v):
+                    part = part.strip()
+                    if part.isdigit():
+                        ids.add(part)
+    col = feat.attrs.get('src_record')
+    if col is not None:
+        for m in re.finditer(r'\bw(\d+)@', str(col[i])):
+            ids.add(m.group(1))
+    return ids
+
+def overlay_live(ways, feats_list, applied, seen_feats):
+    """Overlay live OSM sidewalk/kerb tags onto cached Overture features matched by lane_osm_way / src_record."""
+    for feat in feats_list:
+        if feat is None or not len(feat) or id(feat) in seen_feats:
+            continue
+        seen_feats.add(id(feat))
+        match = []
+        for i in range(len(feat)):
+            hit = sorted(feat_way_ids(feat, i) & set(ways))
+            match.append(hit[0] if hit else None)
+        if not any(match):
+            continue
+        n = len(feat)
+        vals = {attr: [''] * n for attr in LIVE_TAG_ATTRS.values()}
+        old = {}
+        for attr in LIVE_TAG_ATTRS.values():
+            col = feat.attrs.get(attr)
+            old[attr] = [str(col[i]).strip() if col is not None and i < len(col) and col[i] is not None else '' for i in range(n)]
+        for i, wid in enumerate(match):
+            if wid is None:
+                continue
+            tags = ways[wid]['tags']
+            used = {}
+            for tag, attr in LIVE_TAG_ATTRS.items():
+                v = tags.get(tag, '')
+                vals[attr][i] = v
+                if v:
+                    used[tag] = v
+            if not used:
+                continue
+            rec = applied.setdefault(wid, {
+                'version': ways[wid]['version'], 'timestamp': ways[wid]['timestamp'],
+                'changeset': ways[wid]['changeset'], 'tags': used, 'features': 0,
+                'replaced': {k: sorted(set(old[k][i] for i in range(n) if match[i] == wid and old[k][i])) for k in
+                             ('osm_sidewalk', 'osm_sidewalk_left', 'osm_sidewalk_right') if
+                             any(old[k][i] for i in range(n) if match[i] == wid)},
+            })
+            rec['features'] += 1
+        for attr, arr in vals.items():
+            feat.attrs[attr] = np.array(arr, object)
 
 def tile_center_frame(lat, lon):
     base = geodesy.EnuFrame(lat, lon, 0.0)
@@ -62,7 +160,7 @@ def junctions_from_rows(rows):
             out.append(q)
     return np.array(out, np.float64) if out else np.zeros((0, 2))
 
-def build_city(name, lat, lon, tiles, md, surf):
+def build_city(name, lat, lon, tiles, md, surf, live_ways=None, live_applied=None, seen_feats=None):
     frame = tile_center_frame(lat, lon)
     rows_all, walks_all, chunks_all, boxes = [], [], [], []
     for tx, ty in tiles:
@@ -74,6 +172,8 @@ def build_city(name, lat, lon, tiles, md, surf):
                 cells.append(md.cell(k, layers=('roads',), kind='demand').layers.get('roads'))
             except Exception:
                 cells.append(None)
+        if live_ways is not None:
+            overlay_live(live_ways, cells, live_applied, seen_feats)
         for k in lkeys:
             try:
                 md.cell(k, layers=('landcover',), kind='demand')
@@ -89,9 +189,9 @@ def build_city(name, lat, lon, tiles, md, surf):
         chunks_all.append((tx, ty, box, chunks))
     return frame, rows_all, walks_all, chunks_all
 
-def count_city(name, lat, lon, tiles, md, surf):
+def count_city(name, lat, lon, tiles, md, surf, live_ways=None, live_applied=None, seen_feats=None):
     t0 = time.time()
-    frame, rows_all, walks_all, chunks_all = build_city(name, lat, lon, tiles, md, surf)
+    frame, rows_all, walks_all, chunks_all = build_city(name, lat, lon, tiles, md, surf, live_ways, live_applied, seen_feats)
     feat_of = {}
     for tx, ty, box, rows, cells in rows_all:
         for f in cells:
@@ -170,10 +270,16 @@ def count_city(name, lat, lon, tiles, md, surf):
             if hit < 0.5 * len(samples):
                 no_curb += 1
     uniq = {}
+    all_fid = {}
     for tx, ty, box, rows, cells in rows_all:
         for fid, sp, pts, lon in rows:
-            if str(fid) in in_scope_fids:
-                uniq.setdefault(str(fid), pts)
+            key = str(fid)
+            if key in in_scope_fids:
+                uniq.setdefault(key, pts)
+            if key not in all_fid:
+                fi = feat_of.get(key)
+                all_fid[key] = {'sp': sp, 'pts': np.asarray(pts, np.float64)[:, :2], 'in_scope': key in in_scope_fids,
+                                'feat': fi[0] if fi else None, 'i': fi[1] if fi else None}
     rows_u = [(fid, None, pts, None) for fid, pts in uniq.items()]
     jnodes = junctions_from_rows(rows_u)
     def near_junction(q):
@@ -185,6 +291,8 @@ def count_city(name, lat, lon, tiles, md, surf):
         if q[0] < x0 - 0.6 or q[0] > x1 + 0.6 or q[1] < y0 - 0.6 or q[1] > y1 + 0.6:
             return True
         return min(abs(q[0] - x0), abs(q[0] - x1), abs(q[1] - y0), abs(q[1] - y1)) < 0.6
+    def plen(p):
+        return float(np.sum(np.hypot(*np.diff(p, axis=0).T))) if len(p) > 1 else 0.0
     curb_ends, gutter_ends = [], []
     for tx, ty, box, walks in walks_all:
         for w in walks:
@@ -194,30 +302,115 @@ def count_city(name, lat, lon, tiles, md, surf):
                     continue
                 arc = np.asarray(w['corner']['arc'], np.float64)[:, :2]
                 ends = [arc[0], arc[-1]]
+                meta = {'kind': 'corner', 'fid': [str(f) for f, s in rs], 'side': [int(s) for f, s in rs],
+                        'sides': [str(f) + ':' + str(int(s)) for f, s in rs], 'piece_m': round(plen(arc), 2),
+                        'kerb_only': bool(w.get('kerb_only')), 'w': w.get('w')}
             elif 'pts' in w:
                 if str(w.get('fid')) not in in_scope_fids:
                     continue
                 curb, _o = sidewalks.run_geometry(np.asarray(w['pts'], np.float64), w['side'], w['w'],
                                                    w.get('end_n') if sidewalks.V2 else None)
                 ends = [curb[0, :2], curb[-1, :2]]
+                meta = {'kind': 'run', 'fid': [str(w.get('fid'))], 'side': [int(w['side'])],
+                        'sides': [str(w.get('fid')) + ':' + str(int(w['side']))], 'piece_m': round(plen(curb[:, :2]), 2),
+                        'kerb_only': bool(w.get('kerb_only')), 'w': w.get('w')}
             else:
                 continue
-            for q in ends:
+            for qi, q in enumerate(ends):
                 if not on_border(q, box):
-                    curb_ends.append((q, tx, ty, box))
+                    curb_ends.append((q, tx, ty, box, {**meta, 'end': qi}))
     for tx, ty, box, chunks in chunks_all:
         for ch in chunks:
             if ch.get('m') != 'gutter1':
                 continue
             arr = np.asarray(ch['n'], np.float64)[:, :2]
-            for q in (arr[0], arr[-1]):
+            for qi, q in enumerate((arr[0], arr[-1])):
                 if not on_border(q, box):
-                    gutter_ends.append((q, tx, ty, box))
+                    gutter_ends.append((q, tx, ty, box, {'kind': 'gutter', 'piece_m': round(plen(arr), 2),
+                                                         'end': qi}))
+    def road_reason(key, q):
+        r = all_fid[key]
+        sp = r['sp']
+        if not r['in_scope']:
+            feat, i = r['feat'], r['i']
+            if sp.cls == 'service':
+                return 'service'
+            if sp.cls in ('motorway', 'trunk') or sp.link or roads.limited_access(sp):
+                return 'motorway/link'
+            if not sp.urban or not sp.kind == 'paved':
+                return 'non-town/rural'
+            if roads.has_median(sp):
+                return 'median'
+            try:
+                if roads.is_ring(feat, i):
+                    return 'ring'
+            except Exception:
+                pass
+            return 'out-of-scope:' + str(sp.cls)
+        return 'in-scope'
+    tileset = set(tuple(t) for t in tiles)
+    def border_dist(q, tx, ty):
+        x0, y0, x1, y1 = roads.tile_bbox(tx, ty)
+        d = 1e9
+        # distance to each edge whose neighbour tile is not in tileset
+        qx, qy = float(q[0]), float(q[1])
+        if (tx - 1, ty) not in tileset:
+            d = min(d, abs(qx - x0))
+        if (tx + 1, ty) not in tileset:
+            d = min(d, abs(qx - x1))
+        if (tx, ty - 1) not in tileset:
+            d = min(d, abs(qy - y0))
+        if (tx, ty + 1) not in tileset:
+            d = min(d, abs(qy - y1))
+        return d
+    def classify(q, meta, P, idx, ends, tx, ty):
+        dnode = float(np.min(np.hypot(jnodes[:, 0] - q[0], jnodes[:, 1] - q[1]))) if len(jnodes) else 999.0
+        ni = int(np.argmin(np.hypot(jnodes[:, 0] - q[0], jnodes[:, 1] - q[1]))) if len(jnodes) else -1
+        node = jnodes[ni] if ni >= 0 else None
+        near_end_m = None
+        near_end_meta = None
+        if len(P) > 1:
+            ds = np.hypot(P[:, 0] - q[0], P[:, 1] - q[1])
+            ds[idx] = 1e9
+            j = int(np.argmin(ds))
+            near_end_m = round(float(ds[j]), 3)
+            near_end_meta = ends[j][4]
+        incident = []
+        if node is not None:
+            for key, r in all_fid.items():
+                if float(np.min(np.hypot(r['pts'][:, 0] - node[0], r['pts'][:, 1] - node[1]))) <= 4.5:
+                    incident.append((key, road_reason(key, node), str(r['sp'].cls), bool(r['in_scope'])))
+        reasons = sorted(set(x[1] for x in incident if not x[3]))
+        near_roads = []
+        for key, r in all_fid.items():
+            dd = float(np.min(np.hypot(r['pts'][:, 0] - q[0], r['pts'][:, 1] - q[1])))
+            if dd <= 3.0:
+                near_roads.append((key, road_reason(key, q), round(dd, 2)))
+        # endpoint piece close to another endpoint of the same curb/gutter side? short fragment of a cut?
+        bd = round(float(border_dist(q, tx, ty)), 2)
+        if bd < 3.0:
+            cat = 'tile_border'
+        elif reasons:
+            cat = 'out_of_scope:' + '+'.join(reasons)
+        elif (near_end_m is not None and near_end_m <= 8.0) or meta.get('piece_m', 1e9) <= 15.0:
+            cat = 'short_fragment'         # (a cut piece or seam within the 8 m corner/gutter healing reach)
+        else:
+            cat = 'in_scope_town_junction'
+        return {
+            'q': [round(float(q[0]), 2), round(float(q[1]), 2)], 'dnode_m': round(dnode, 2),
+            'node': [round(float(node[0]), 2), round(float(node[1]), 2)] if node is not None else None,
+            'tile': [int(tx), int(ty)], 'border_m': bd, 'category': cat,
+            'incident': [[k, rsn, cls, ins] for k, rsn, cls, ins in incident],
+            'out_of_scope': reasons,
+            'near_roads': [[k, rsn, dd] for k, rsn, dd in near_roads],
+            'nearest_end_m': near_end_m, 'nearest_end_kind': near_end_meta.get('kind') if near_end_meta else None,
+            'nearest_end_sides': near_end_meta.get('sides') if near_end_meta else None,
+            **meta,
+        }
     def loose(ends, tol=0.15):
         P = np.array([e[0] for e in ends]) if ends else np.zeros((0, 2))
-        cnt = 0
-        detail = []
-        for i, (q, tx, ty, box) in enumerate(ends):
+        details = []
+        for i, (q, tx, ty, box, meta) in enumerate(ends):
             if not near_junction(q):
                 continue
             if len(P) > 1:
@@ -225,16 +418,21 @@ def count_city(name, lat, lon, tiles, md, surf):
                 d[i] = 1e9
                 if float(d.min()) <= tol:
                     continue
-            cnt += 1
-            detail.append([round(float(q[0]), 2), round(float(q[1]), 2)])
-        return cnt, detail[:10]
+            details.append(classify(q, meta, P, i, ends, tx, ty))
+        return len(details), details
     curb_loose, curb_det = loose(curb_ends)
     gutter_loose, gutter_det = loose(gutter_ends)
+    def summary(det):
+        from collections import Counter
+        return dict(sorted(Counter(d['category'] for d in det).items()))
     res = {'city': name, 'tiles': tiles, 'junction_nodes': int(len(jnodes)),
            'in_scope_sides': total_sides, 'sides_no_curb': no_curb,
            'curb_ends_compared': len(curb_ends), 'loose_curb_ends_at_corners': curb_loose,
            'gutter_ends_compared': len(gutter_ends), 'loose_gutter_ends_at_corners': gutter_loose,
-           'curb_loose_sample': curb_det, 'gutter_loose_sample': gutter_det,
+           'curb_loose_summary': summary(curb_det), 'gutter_loose_summary': summary(gutter_det),
+           'curb_loose_sample': [d['q'] for d in curb_det[:10]],
+           'gutter_loose_sample': [d['q'] for d in gutter_det[:10]],
+           'curb_loose_all': curb_det, 'gutter_loose_all': gutter_det,
            'seconds': round(time.time() - t0, 1)}
     print(json.dumps(res), flush=True)
     return res
@@ -245,7 +443,12 @@ def main():
     f = netfetch.Fetcher(stats_dir=os.path.join(cache, 'netstats'), offline=a.offline)
     md = mapdata.MapData(cache, f)
     surf = surface.Surface(md)
-    out = {'release': None, 'osm_tags_build': None, 'v2': sidewalks.V2, 'cities': []}
+    out = {'release': None, 'osm_tags_build': None, 'v2': sidewalks.V2, 'live_tags': bool(a.live_tags), 'cities': []}
+    live_ways = live_src = None
+    live_applied, seen_feats = {}, set()
+    if a.live_tags:
+        live_ways, live_src = load_live_ways(a.live_osm_xml, a.live_osm_bbox)
+        out['osm_live'] = live_src
     try:
         import overture
         out['release'] = overture.effective()
@@ -257,7 +460,9 @@ def main():
         pass
     try:
         for name, lat, lon, tiles in CITIES:
-            out['cities'].append(count_city(name, lat, lon, tiles, md, surf))
+            out['cities'].append(count_city(name, lat, lon, tiles, md, surf, live_ways, live_applied, seen_feats))
+        if live_ways is not None:
+            out['osm_live_ways_applied'] = live_applied
     finally:
         try: surf.close()
         except Exception: pass
