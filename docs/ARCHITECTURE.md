@@ -1411,10 +1411,15 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
     ends of a side join across the node, and US gutter arcs follow the corner curb. A node with another street
     branch is joined only as a near-straight continuation of the same named road (never a street split into
     one-way halves, a divided carriageway beside it, or a same-state width change), and no join, snap, run
-    extension or gutter connector may put a curb, gutter or sidewalk edge more than 1 m inside any paved
-    street carriageway (all paved street classes, divided carriageways and split halves included; the
-    intrinsic full/bare width step of one named street is allowed at a bare-kerb transition). The bend
-    mitre and slab back edge are the arc's own offset (no far line crossing, fold or spike), a sharp turn
+    extension, corner or gutter connector may put a curb, gutter or sidewalk edge more than 1 m inside any
+    paved street carriageway (all paved street classes, divided carriageways and split halves included at
+    their drawn tapered widths). The bound is exact, maximised analytically over every straight segment of
+    each edge (not sampled): corners check the curb arc, slab back and inward 0.5 m gutter strip edge
+    (dropping an unsafe corner after snapping so the curb ends at the corner), run extensions check curb,
+    back and gutter edges, gutter connectors check both strip edges, and a US median band is also cut where
+    its edges would enter the other carriageway. A full/bare width-step transition that cannot meet the 1 m
+    bound leaves the curb ending at the corner as on the base (Via Brumosa x Via Azafran 15 -> 12.5 m).
+    The bend mitre and slab back edge are the arc's own offset (no far line crossing, fold or spike), a sharp turn
     left in a snapped US corner arc is softened, and a US sidewalk/kerb line offset around a tight bend is
     unself-intersected (the loop dropped at its crossing) so it stays out of the road. The ground-paint and road-mask corner-fill
     paths (`surface.paint_roads` / `corner_pads` / `road_mask`, `paintlist`) pass the tile's country down

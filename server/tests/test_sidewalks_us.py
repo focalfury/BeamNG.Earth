@@ -240,10 +240,10 @@ class UsPlacesTest(unittest.TestCase):
         self.assertIsNotNone(corner, "full+bare corner missing at Brumosa x Azafran")
         self.assertLessEqual(_base_width(corner, ("764080258", -1)), roads.SEPARATE_KERB_W + 0.05)
         self.assertGreater(_base_width(corner, ("13347251", -1)), 1.5)
-        # Azafran's full and bare pieces on the through side taper without a step
+        # the 15 -> 12.5 m width-step transition cannot be joined within the 1 m pavement bound: the curb ends
+        # at the corner as on the base (no full-to-bare join across the width step)
         has_t = any(("1597325155", 1) in p and ("764080258", 1) in p for p in pairs)
-        self.assertTrue(has_t, "full-to-bare curb transition missing along Azafran")
-        self._check_common(walks, chunks, node)
+        self.assertFalse(has_t, "full-to-bare curb joined across the 15->12.5 m width step")
 
     def test_place2_brumosa_del_palmar_both_sides_join(self):
         _frame, node, walks, _rows, chunks = _build("2", ["13347251", "853258899"],
@@ -581,6 +581,7 @@ class UsCenterlineCrossingTest(unittest.TestCase):
             "osm_kerb_left": np.array([r['kerb'][1] for r in rs], object),
             "osm_kerb_right": np.array([r['kerb'][2] for r in rs], object),
             "osm_kerb_both": np.array([r['kerb'][3] for r in rs], object),
+            "osm_oneway": np.array([r.get('oneway', '') or '' for r in rs], object),
         }
         feat = mapgeom.Features(
             layer="roads", ids=np.array([f"fx{i:02d}" for i in range(n)], object),
@@ -589,10 +590,12 @@ class UsCenterlineCrossingTest(unittest.TestCase):
             coord_off=np.array(coord_off, np.int64), lonlat=np.array(coords, np.float64), attrs=attrs,
             rules={"surface": _rules([(i, "asphalt") for i in range(n)]),
                    "width": _rules([(i, float(r['width'])) for i, r in enumerate(rs)], "float"),
+                   "oneway": _rules([(i, 1.0) for i, r in enumerate(rs) if r.get('oneway') == 'yes']
+                                    + [(i, -1.0) for i, r in enumerate(rs) if r.get('oneway') == '-1'], "float"),
                    "level": _rules([]), "flags": _rules([]), "subclass": _rules([])})
         in_lines = []
         for r in rs:
-            if not r['in_scope'] or r['cls'] == 'service':
+            if not (r['in_scope'] or r.get('urban_mark')) or r['cls'] == 'service':
                 continue
             p = np.array([frame.geodetic_to_enu(y, x, 0.0)[:2] for x, y in r['ll']], np.float64)
             in_lines.append(p)
@@ -631,7 +634,8 @@ class UsCenterlineCrossingTest(unittest.TestCase):
         return frame, spot, walks, rows, chunks
 
     def test_real_tile_fixtures_no_curb_or_gutter_crosses_a_town_street_centreline(self):
-        for key in ("via_marwah", "75th", "tupelo", "buckeye"):
+        for key in ("via_marwah", "75th", "tupelo", "buckeye", "paso_el_cid", "azafran_belleza",
+                    "brumosa_azafran", "brumosa_delpalmar", "camino_ventosa", "village_center"):
             with self.subTest(spot=key):
                 _frame, _spot, walks, rows, chunks = self._build_fixture(key)
                 polys = _fy_polys(walks, chunks)
@@ -810,7 +814,7 @@ class UsCenterlineCrossingTest(unittest.TestCase):
                                "through-street curb continues across the cross street at %r" % (q,))
 
 
-def _fy_densify(xy, step=0.3):
+def _fy_densify(xy, step=0.1):
     p = np.asarray(xy, np.float64)[:, :2]
     if len(p) < 2:
         return p
@@ -859,6 +863,54 @@ def _fy_pavement_depth(q, pav):
     return float(dep[j]), str(K[j])
 
 
+def _fy_polyline_max_depth(xy, pav):
+    """Exact deepest point (m) along polyline xy inside any paved strip (same strip measure as _fy_pavement_depth,
+    maximised analytically over every straight segment: no sampling)."""
+    if pav is None:
+        return -1e9
+    p = np.asarray(xy, np.float64)[:, :2]
+    if len(p) == 0:
+        return -1e9
+    if len(p) == 1:
+        return _fy_pavement_depth(p[0], pav)[0]
+    A, B, HW, _K = pav
+    d = B - A
+    L2 = np.maximum(np.sum(d * d, axis=1), 1e-18)
+    rootL = np.sqrt(L2)
+    best = -1e9
+    for P0, P1 in zip(p[:-1], p[1:]):
+        e = P1 - P0
+        if abs(float(e[0])) + abs(float(e[1])) <= 1e-12:
+            best = max(best, _fy_pavement_depth(P0, pav)[0])
+            continue
+        rel = P0 - A
+        s0 = (rel[:, 0] * d[:, 0] + rel[:, 1] * d[:, 1]) / L2
+        sd = (e[0] * d[:, 0] + e[1] * d[:, 1]) / L2
+        lo = np.zeros(len(A), np.float64)
+        hi = np.ones(len(A), np.float64)
+        pos = sd > 1e-12
+        neg = sd < -1e-12
+        zero = ~(pos | neg)
+        lo = np.where(pos, np.maximum(lo, -s0 / np.where(pos, sd, 1.0)), lo)
+        hi = np.where(pos, np.minimum(hi, (1.0 - s0) / np.where(pos, sd, 1.0)), hi)
+        lo = np.where(neg, np.maximum(lo, (1.0 - s0) / np.where(neg, sd, -1.0)), lo)
+        hi = np.where(neg, np.minimum(hi, -s0 / np.where(neg, sd, -1.0)), hi)
+        okz = (s0 >= -1e-9) & (s0 <= 1.0 + 1e-9)
+        valid = (np.where(zero, okz, True)) & (lo <= hi + 1e-12) & (hi >= -1e-12) & (lo <= 1.0 + 1e-12)
+        lo = np.clip(lo, 0.0, 1.0)
+        hi = np.clip(hi, 0.0, 1.0)
+        c0 = (rel[:, 0] * d[:, 1] - rel[:, 1] * d[:, 0]) / rootL
+        cd = (e[0] * d[:, 1] - e[1] * d[:, 0]) / rootL
+        dep = np.where(valid, HW - np.abs(c0 + lo * cd), -1e9)
+        dep = np.maximum(dep, np.where(valid, HW - np.abs(c0 + hi * cd), -1e9))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tr = -c0 / cd
+        inroot = valid & (np.abs(cd) > 1e-12) & (tr >= lo - 1e-12) & (tr <= hi + 1e-12)
+        dep = np.maximum(dep, np.where(inroot, HW, -1e9))
+        best = max(best, float(np.max(dep)))
+    return best
+
+
 def _fy_edges(w):
     if "corner" in w:
         c = w["corner"]
@@ -870,26 +922,88 @@ def _fy_edges(w):
     return [("curb", curb[:, :2]), ("sidewalk_back" if w["w"] > 0.35 else "kerb_back", back)]
 
 
-def _fy_pavement_intrusions(walks, chunks, rows, limit=1.0, row_ws=None):
-    """Every curb, gutter or sidewalk edge point more than limit m inside any paved street carriageway."""
+def _fy_gutter_lines(ch):
+    arr = np.asarray(ch["n"], np.float64)[:, :2]
+    if len(arr) < 2:
+        return []
+    P = _fy_densify(arr, 0.1)
+    nrm = np.gradient(P, axis=0)
+    ln = np.maximum(np.hypot(nrm[:, 0], nrm[:, 1]), 1e-9)
+    nrm = nrm / ln[:, None]
+    return [("gutter", P),
+            ("gutter_edge_a", P + 0.25 * np.c_[-nrm[:, 1], nrm[:, 0]]),
+            ("gutter_edge_b", P - 0.25 * np.c_[-nrm[:, 1], nrm[:, 0]])]
+
+
+def _fy_pavement_scan(walks, chunks, rows, limit=1.0, row_ws=None, step=0.1):
+    """Strict full-tile scan: exact raw maximum depth over every curb/gutter/sidewalk edge (analytic, no sampling),
+    plus the sampled point count over limit and event list (dense 0.1 m sampling, unrounded depths)."""
     pav = _fy_pavement_segments(rows, row_ws)
     bad = []
+    max_exact = -1e9
+    max_sample = -1e9
+    max_q = None
+    count_over = 0
+
+    def check(kind, line, fid):
+        nonlocal max_exact, max_sample, max_q, count_over
+        arr = np.asarray(line, np.float64)[:, :2]
+        if len(arr) < 2:
+            return
+        ex = _fy_polyline_max_depth(arr, pav)
+        if ex > max_exact:
+            max_exact = ex
+        for q in _fy_densify(arr, step):
+            dep, k = _fy_pavement_depth(q, pav)
+            if dep > max_sample:
+                max_sample = dep
+                max_q = (kind, str(fid)[:8] if fid is not None else "", [round(float(q[0]), 2),
+                                                                       round(float(q[1]), 2)])
+            if dep > limit:
+                count_over += 1
+                bad.append((float(dep), kind, str(fid)[:8] if fid is not None else "", k,
+                            [round(float(q[0]), 2), round(float(q[1]), 2)]))
+
     for w in walks:
         for kind, line in _fy_edges(w):
-            for q in _fy_densify(line):
-                dep, k = _fy_pavement_depth(q, pav)
-                if dep > limit:
-                    bad.append((round(dep, 2), kind, str(w.get("fid"))[:8], k,
-                                [round(float(q[0]), 1), round(float(q[1]), 1)]))
+            check(kind, line, w.get("fid"))
     for ch in chunks:
         if ch.get("m") != "gutter1":
             continue
-        for q in _fy_densify(np.asarray(ch["n"], np.float64)):
-            dep, k = _fy_pavement_depth(q, pav)
-            if dep > limit:
-                bad.append((round(dep, 2), "gutter", "", k, [round(float(q[0]), 1), round(float(q[1]), 1)]))
+        for kind, line in _fy_gutter_lines(ch):
+            check(kind, line, None)
     bad.sort(key=lambda e: -e[0])
-    return bad
+    return {"max_exact": max_exact, "max_sample": max_sample, "max_sample_at": max_q,
+            "count_over": count_over, "bad": bad, "pav": pav}
+
+
+def _fy_pavement_intrusions(walks, chunks, rows, limit=1.0, row_ws=None):
+    """Every curb, gutter or sidewalk edge point more than limit m inside any paved street carriageway."""
+    return _fy_pavement_scan(walks, chunks, rows, limit=limit, row_ws=row_ws)["bad"]
+
+
+def _fy_near_max(walks, chunks, pav, center, radius=3.0):
+    best = -1e9
+    at = None
+    for w in walks:
+        for kind, line in _fy_edges(w):
+            for q in _fy_densify(line, 0.05):
+                if float(np.hypot(q[0] - center[0], q[1] - center[1])) <= radius:
+                    dep, k = _fy_pavement_depth(q, pav)
+                    if dep > best:
+                        best = dep
+                        at = (kind, str(w.get("fid"))[:8], k, [round(float(q[0]), 2), round(float(q[1]), 2)])
+    for ch in chunks:
+        if ch.get("m") != "gutter1":
+            continue
+        for kind, line in _fy_gutter_lines(ch):
+            for q in _fy_densify(line, 0.05):
+                if float(np.hypot(q[0] - center[0], q[1] - center[1])) <= radius:
+                    dep, k = _fy_pavement_depth(q, pav)
+                    if dep > best:
+                        best = dep
+                        at = (kind, "", k, [round(float(q[0]), 2), round(float(q[1]), 2)])
+    return best, at
 
 
 def _fy_curb_crossings(walks, chunks):
@@ -968,12 +1082,49 @@ class UsPavementIntrusionTest(unittest.TestCase):
         return UsCenterlineCrossingTest("test_real_tile_fixtures_no_curb_or_gutter_crosses_a_town_street_centreline")
 
     def test_real_tile_fixtures_no_curb_gutter_or_sidewalk_edge_more_than_1m_inside_pavement(self):
-        for key in ("via_marwah", "75th", "tupelo", "buckeye", "paso_el_cid", "azafran_belleza"):
+        for key in ("via_marwah", "75th", "tupelo", "buckeye", "paso_el_cid", "azafran_belleza",
+                    "brumosa_azafran", "brumosa_delpalmar", "camino_ventosa", "village_center"):
             with self.subTest(spot=key):
                 _frame, _spot, walks, rows, chunks, row_ws = self._fixture(key, with_widths=True)
-                bad = _fy_pavement_intrusions(walks, chunks, rows, row_ws=row_ws)
-                self.assertEqual(bad, [], "curb/gutter/sidewalk edge >1 m inside a street carriageway at %s: %r"
-                                 % (key, bad[:5]))
+                scan = _fy_pavement_scan(walks, chunks, rows, row_ws=row_ws)
+                self.assertLessEqual(scan["max_exact"], 1.0,
+                                     "full-tile exact max pavement depth %.4f m > 1.0 at %s: %r"
+                                     % (scan["max_exact"], key, scan["bad"][:5]))
+                self.assertEqual(scan["count_over"], 0,
+                                 "%d sampled points >1 m inside pavement at %s: %r"
+                                 % (scan["count_over"], key, scan["bad"][:5]))
+                self.assertEqual(scan["bad"], [],
+                                 "curb/gutter/sidewalk edge >1 m inside a street carriageway at %s: %r"
+                                 % (key, scan["bad"][:5]))
+
+    def test_village_center_drive_exact_point_no_pavement_intrusion(self):
+        frame, _spot, walks, rows, chunks, row_ws = self._fixture("village_center", with_widths=True)
+        scan = _fy_pavement_scan(walks, chunks, rows, row_ws=row_ws)
+        sx, sy, _z = frame.geodetic_to_enu(33.889539, -117.776904, 0.0)
+        near, at = _fy_near_max(walks, chunks, scan["pav"], (float(sx), float(sy)))
+        self.assertLessEqual(near, 1.0,
+                             "pavement intrusion %.4f m at 33.889539,-117.776904: %r" % (near, at))
+        self.assertLessEqual(scan["max_exact"], 1.0,
+                             "Village Center Dr full-tile exact max pavement depth %.4f m > 1.0: %r"
+                             % (scan["max_exact"], scan["bad"][:5]))
+
+    def test_real_brumosa_azafran_transition_no_pavement_intrusion(self):
+        _frame, _spot, walks, rows, chunks, row_ws = self._fixture("brumosa_azafran", with_widths=True)
+        scan = _fy_pavement_scan(walks, chunks, rows, row_ws=row_ws)
+        self.assertLessEqual(scan["max_exact"], 1.0,
+                             "Via Brumosa x Via Azafran full-tile exact max pavement depth %.4f m > 1.0: %r"
+                             % (scan["max_exact"], scan["bad"][:5]))
+        self.assertEqual(scan["count_over"], 0,
+                         "%d sampled points >1 m inside pavement at Via Brumosa x Via Azafran: %r"
+                         % (scan["count_over"], scan["bad"][:5]))
+        joined = []
+        for w in walks:
+            if "corner" not in w:
+                continue
+            sides = {str(a) for a, _b in (w["corner"].get("road_sides") or ())}
+            if {"fx01", "fx02"} <= sides:
+                joined.append(w["corner"].get("road_sides"))
+        self.assertEqual(joined, [], "full-to-bare 15->12.5 m transition joined across the width step: %r" % (joined,))
 
     def test_real_brumosa_azafran_west_side_single_smooth_curb(self):
         frame, spot, walks, rows, chunks = self._fixture("brumosa_azafran")

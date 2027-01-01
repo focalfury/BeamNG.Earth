@@ -348,7 +348,7 @@ def _pavement_depths(P, pav):
     return dep_out, fid_out
 
 
-def _dens_poly(xy, step=0.25):
+def _dens_poly(xy, step=0.1):
     p = np.asarray(xy, np.float64)[:, :2]
     if len(p) < 2:
         return p
@@ -361,6 +361,54 @@ def _dens_poly(xy, step=0.25):
     return np.array(out, np.float64)
 
 
+def _pavement_max_exact_line(xy, pav):
+    """Exact deepest point (m) along polyline xy inside any paved strip (same strip measure as _pavement_depths,
+    maximised analytically over every straight segment; no sampling)."""
+    if pav is None:
+        return -1e9
+    p = np.asarray(xy, np.float64)[:, :2]
+    if len(p) == 0:
+        return -1e9
+    if len(p) == 1:
+        return float(_pavement_depths(p, pav)[0][0])
+    A, B, HW, _K = pav
+    d = B - A
+    L2 = np.maximum(np.sum(d * d, axis=1), 1e-18)
+    rootL = np.sqrt(L2)
+    best = -1e9
+    for P0, P1 in zip(p[:-1], p[1:]):
+        e = P1 - P0
+        if abs(float(e[0])) + abs(float(e[1])) <= 1e-12:
+            best = max(best, float(_pavement_depths(np.array([P0]), pav)[0][0]))
+            continue
+        rel = P0 - A
+        s0 = (rel[:, 0] * d[:, 0] + rel[:, 1] * d[:, 1]) / L2
+        sd = (e[0] * d[:, 0] + e[1] * d[:, 1]) / L2
+        lo = np.zeros(len(A), np.float64)
+        hi = np.ones(len(A), np.float64)
+        pos = sd > 1e-12
+        neg = sd < -1e-12
+        zero = ~(pos | neg)
+        lo = np.where(pos, np.maximum(lo, -s0 / np.where(pos, sd, 1.0)), lo)
+        hi = np.where(pos, np.minimum(hi, (1.0 - s0) / np.where(pos, sd, 1.0)), hi)
+        lo = np.where(neg, np.maximum(lo, (1.0 - s0) / np.where(neg, sd, -1.0)), lo)
+        hi = np.where(neg, np.minimum(hi, -s0 / np.where(neg, sd, -1.0)), hi)
+        okz = (s0 >= -1e-9) & (s0 <= 1.0 + 1e-9)
+        valid = np.where(zero, okz, True) & (lo <= hi + 1e-12) & (hi >= -1e-12) & (lo <= 1.0 + 1e-12)
+        lo = np.clip(lo, 0.0, 1.0)
+        hi = np.clip(hi, 0.0, 1.0)
+        c0 = (rel[:, 0] * d[:, 1] - rel[:, 1] * d[:, 0]) / rootL
+        cd = (e[0] * d[:, 1] - e[1] * d[:, 0]) / rootL
+        dep = np.where(valid, HW - np.abs(c0 + lo * cd), -1e9)
+        dep = np.maximum(dep, np.where(valid, HW - np.abs(c0 + hi * cd), -1e9))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tr = -c0 / cd
+        inroot = valid & (np.abs(cd) > 1e-12) & (tr >= lo - 1e-12) & (tr <= hi + 1e-12)
+        dep = np.maximum(dep, np.where(inroot, HW, -1e9))
+        best = max(best, float(np.max(dep)))
+    return best
+
+
 def count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf):
     """Curb, gutter and sidewalk edge points more than 1 m inside any paved street carriageway (pavement =
     road centreline + drawn half width, flat-ended at road ends, all PAVE_CLASSES rows in/out of scope, tapers
@@ -368,7 +416,9 @@ def count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf):
     ws_map = _row_taper_widths(frame, rows_all, surf)
     pav = _pavement_arrays(rows_all, ws_map)
     events, seen = [], set()
-    max_seen = [0.0, None]
+    max_seen = [0.0, None]          # deepest sampled point (location)
+    max_exact_seen = [-1e9, None]   # raw exact maximum depth along every edge segment
+    n_over = 0
     for _tx, _ty, _box, walks in walks_all:
         for w in walks:
             edges = []
@@ -382,7 +432,12 @@ def count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf):
                 edges.append(('curb', curb[:, :2], None))
                 edges.append(('sidewalk_back' if w['w'] > 0.35 else 'kerb_back', curb[:, :2] + w['w'] * out, None))
             for kind, line, _h in edges:
-                P = _dens_poly(line)
+                arr = np.asarray(line, np.float64)[:, :2]
+                ex = _pavement_max_exact_line(arr, pav)
+                if ex > max_exact_seen[0]:
+                    max_exact_seen = [float(ex), {'kind': kind, 'fid': w.get('fid'),
+                                                  'sides': w['corner'].get('road_sides') if 'corner' in w else None}]
+                P = _dens_poly(arr)
                 dep, kk = _pavement_depths(P, pav)
                 if len(dep) == 0:
                     continue
@@ -393,9 +448,10 @@ def count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf):
                                                     'sides': w['corner'].get('road_sides') if 'corner' in w else None,
                                                     'road': str(kk[jmax]), 'lat': round(float(la), 6),
                                                     'lon': round(float(lo), 6)}]
+                n_over += int(np.sum(dep > 1.0))
                 for j in np.flatnonzero(dep > 1.0):
                     q = P[j]
-                    sig = (kind, str(w.get('fid')), round(float(q[0]), 1), round(float(q[1]), 1), str(kk[j]))
+                    sig = (kind, str(w.get('fid')), round(float(q[0]), 2), round(float(q[1]), 2), str(kk[j]))
                     if sig in seen:
                         continue
                     seen.add(sig)
@@ -403,8 +459,8 @@ def count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf):
                     events.append({'kind': kind, 'fid': w.get('fid'),
                                    'sides': [str(a) + ':' + str(int(b)) for a, b in (w['corner'].get('road_sides') or ())]
                                    if 'corner' in w else [str(w.get('fid')) + ':' + str(int(w.get('side', 0)))],
-                                   'road_fid': str(kk[j]), 'depth_m': round(float(dep[j]), 2),
-                                   'point': [round(float(q[0]), 1), round(float(q[1]), 1)],
+                                   'road_fid': str(kk[j]), 'depth_m': round(float(dep[j]), 4),
+                                   'point': [round(float(q[0]), 2), round(float(q[1]), 2)],
                                    'lat': round(float(la), 6), 'lon': round(float(lo), 6)})
     for _tx, _ty, _box, chunks in chunks_all:
         for ch in chunks:
@@ -420,6 +476,9 @@ def count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf):
             nrm = nrm / ln[:, None]
             test = [P, P + 0.25 * np.c_[-nrm[:, 1], nrm[:, 0]], P - 0.25 * np.c_[-nrm[:, 1], nrm[:, 0]]]
             for PP in test:
+                ex = _pavement_max_exact_line(PP, pav)
+                if ex > max_exact_seen[0]:
+                    max_exact_seen = [float(ex), {'kind': 'gutter'}]
                 dep, kk = _pavement_depths(PP, pav)
                 if len(dep) == 0:
                     continue
@@ -428,15 +487,17 @@ def count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf):
                     la, lo, _z = frame.enu_to_geodetic(float(PP[jmax, 0]), float(PP[jmax, 1]), 0.0)
                     max_seen = [float(dep[jmax]), {'kind': 'gutter', 'road': str(kk[jmax]),
                                                     'lat': round(float(la), 6), 'lon': round(float(lo), 6)}]
+                n_over += int(np.sum(dep > 1.0))
                 for j in np.flatnonzero(dep > 1.0):
                     q = PP[j]
-                    sig = ('gutter', '', round(float(q[0]), 1), round(float(q[1]), 1), str(kk[j]))
+                    sig = ('gutter', '', round(float(q[0]), 2), round(float(q[1]), 2), str(kk[j]))
                     if sig in seen:
                         continue
                     seen.add(sig)
                     la, lo, _z = frame.enu_to_geodetic(float(q[0]), float(q[1]), 0.0)
                     events.append({'kind': 'gutter', 'fid': None, 'sides': [], 'road_fid': str(kk[j]),
-                                   'depth_m': round(float(dep[j]), 2), 'point': [round(float(q[0]), 1), round(float(q[1]), 1)],
+                                   'depth_m': round(float(dep[j]), 4),
+                                   'point': [round(float(q[0]), 2), round(float(q[1]), 2)],
                                    'lat': round(float(la), 6), 'lon': round(float(lo), 6)})
     events.sort(key=lambda e: -e['depth_m'])
     spots = []
@@ -449,7 +510,10 @@ def count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf):
         spots.append({'name': name, 'lat': sla, 'lon': slo, 'intrusion_points_within_30m': len(near),
                       'max_depth_m': max([e['depth_m'] for e in near], default=0.0)})
     return {'pavement_intrusions': len(events), 'pavement_intrusion_events': events,
-            'pavement_intrusion_max': round(max_seen[0], 2) if max_seen[0] > -1e8 else 0.0,
+            'pavement_intrusion_points_over_1m': n_over,
+            'pavement_intrusion_max_exact': max_exact_seen[0] if max_exact_seen[0] > -1e8 else -1e9,
+            'pavement_intrusion_max_exact_at': max_exact_seen[1],
+            'pavement_intrusion_max': round(max_seen[0], 4) if max_seen[0] > -1e8 else 0.0,
             'pavement_intrusion_max_at': max_seen[1],
             'pavement_intrusion_spots': spots}
 

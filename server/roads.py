@@ -18611,10 +18611,11 @@ US_PAVE_CLASSES = ("residential", "living_street", "unclassified", "tertiary", "
 US_PAVE_INTRUSION_M = 1.0
 
 
-def _us_pavement_segments(roads, seen, exclude=()):
+def _us_pavement_segments(roads, seen, exclude=(), ws_by_fid=None):
     """Every paved street carriageway in the tile as segments (A, B, half width): all rows, in or out of US-town
     scope, including divided carriageways, one-way halves and split-street features (service roads and driveways
-    excluded). None when there are none."""
+    excluded); half width is the road's drawn width at each segment (tapered widths included) where given, else
+    spec.width / 2. None when there are none."""
     segs = []
     excl = set(exclude)
     for fid, spec, pts, _l in roads:
@@ -18628,9 +18629,12 @@ def _us_pavement_segments(roads, seen, exclude=()):
         if is_driveway(f, i, sp):
             continue
         xy = np.asarray(pts, np.float64)[:, :2]
-        hw = float(sp.width) / 2.0
-        for a, b in zip(xy[:-1], xy[1:]):
+        ws = None if ws_by_fid is None else ws_by_fid.get(fid)
+        if ws is not None and len(ws) != len(xy):
+            ws = None
+        for k, (a, b) in enumerate(zip(xy[:-1], xy[1:])):
             if abs(float(b[0]) - float(a[0])) + abs(float(b[1]) - float(a[1])) > 1e-9:
+                hw = float(sp.width) / 2.0 if ws is None else float(ws[k] + ws[k + 1]) / 4.0
                 segs.append((a, b, hw))
     if not segs:
         return None
@@ -18660,21 +18664,95 @@ def _us_pavement_max_depth(xy, pav):
     return best
 
 
-def _us_polyline_intrudes(xy, pav, limit=US_PAVE_INTRUSION_M, step=0.5):
-    """True when any point of polyline xy (sampled at most every step m) lies more than limit m inside a paved
+def _us_polyline_max_depth(xy, pav):
+    """Exact deepest point (m) along a polyline inside any paved street carriageway (the same clamp-to-segment
+    strip measure as _us_pavement_max_depth, over every straight segment of the polyline, not a sampling)."""
+    if pav is None:
+        return -1e9
+    p = np.asarray(xy, np.float64)[:, :2]
+    if len(p) == 0:
+        return -1e9
+    if len(p) == 1:
+        return _us_pavement_max_depth(p, pav)
+    A, B, HW = pav
+    d = B - A
+    L2 = np.maximum(np.sum(d * d, axis=1), 1e-18)
+    rootL = np.sqrt(L2)
+    best = -1e9
+    for P0, P1 in zip(p[:-1], p[1:]):
+        e = P1 - P0
+        if abs(float(e[0])) + abs(float(e[1])) <= 1e-12:
+            best = max(best, _us_pavement_max_depth(np.array([P0], np.float64), pav))
+            continue
+        rel = P0 - A
+        s0 = (rel[:, 0] * d[:, 0] + rel[:, 1] * d[:, 1]) / L2
+        sd = (e[0] * d[:, 0] + e[1] * d[:, 1]) / L2
+        lo = np.zeros(len(A), np.float64)
+        hi = np.ones(len(A), np.float64)
+        pos = sd > 1e-12
+        neg = sd < -1e-12
+        zero = ~(pos | neg)
+        lo = np.where(pos, np.maximum(lo, -s0 / np.where(pos, sd, 1.0)), lo)
+        hi = np.where(pos, np.minimum(hi, (1.0 - s0) / np.where(pos, sd, 1.0)), hi)
+        lo = np.where(neg, np.maximum(lo, (1.0 - s0) / np.where(neg, sd, -1.0)), lo)
+        hi = np.where(neg, np.minimum(hi, -s0 / np.where(neg, sd, -1.0)), hi)
+        okz = (s0 >= -1e-9) & (s0 <= 1.0 + 1e-9)
+        valid = (np.where(zero, okz, True)) & (lo <= hi + 1e-12) & (hi >= -1e-12) & (lo <= 1.0 + 1e-12)
+        lo = np.clip(lo, 0.0, 1.0)
+        hi = np.clip(hi, 0.0, 1.0)
+        c0 = (rel[:, 0] * d[:, 1] - rel[:, 1] * d[:, 0]) / rootL
+        cd = (e[0] * d[:, 1] - e[1] * d[:, 0]) / rootL
+        dep = np.where(valid, HW - np.abs(c0 + lo * cd), -1e9)
+        dep = np.maximum(dep, np.where(valid, HW - np.abs(c0 + hi * cd), -1e9))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tr = -c0 / cd
+        inroot = valid & (np.abs(cd) > 1e-12) & (tr >= lo - 1e-12) & (tr <= hi + 1e-12)
+        dep = np.maximum(dep, np.where(inroot, HW, -1e9))
+        best = max(best, float(np.max(dep)))
+    return best
+
+
+def _us_polyline_intrudes(xy, pav, limit=US_PAVE_INTRUSION_M):
+    """True when any point of polyline xy lies more than limit m inside a paved street carriageway (exact along each
+    straight segment)."""
+    if pav is None:
+        return False
+    return _us_polyline_max_depth(xy, pav) > limit
+
+
+def _us_corner_intrudes(corner, pav, limit=US_PAVE_INTRUSION_M):
+    """True when a corner's curb arc, slab back edge or inward gutter strip edge lies more than limit m inside a
+    paved street carriageway."""
+    if pav is None:
+        return False
+    arc = np.asarray(corner["arc"], np.float64)
+    if _us_polyline_intrudes(arc, pav, limit):
+        return True
+    outer = corner.get("outer")
+    if outer is not None and len(outer) >= 2 and _us_polyline_intrudes(outer, pav, limit):
+        return True
+    inward = corner.get("inward")
+    if inward is not None and len(inward) == len(arc):
+        inn = np.asarray(inward, np.float64)[:, :2]
+        if _us_polyline_intrudes(arc[:, :2] - inn * GUTTER["w"], pav, limit):
+            return True
+    return False
+
+
+def _us_gutter_strip_intrudes(line, pav, limit=US_PAVE_INTRUSION_M):
+    """True when a gutter centreline or either edge of its GUTTER['w'] strip lies more than limit m inside a paved
     street carriageway."""
     if pav is None:
         return False
-    p = np.asarray(xy, np.float64)[:, :2]
-    if len(p) == 0:
+    arr = np.asarray(line, np.float64)[:, :2]
+    if len(arr) < 2:
         return False
-    pts = [p[0]]
-    for a, b in zip(p[:-1], p[1:]):
-        L = float(np.hypot(*(b - a)))
-        n = max(1, int(math.ceil(L / step)))
-        for j in range(1, n + 1):
-            pts.append(a + (b - a) * (j / n))
-    return _us_pavement_max_depth(np.array(pts, np.float64), pav) > limit
+    from sidewalks import normals_2d
+    n = normals_2d(arr)
+    half = GUTTER["w"] / 2.0
+    return (_us_polyline_intrudes(arr, pav, limit) or
+            _us_polyline_intrudes(arr + n * half, pav, limit) or
+            _us_polyline_intrudes(arr - n * half, pav, limit))
 
 
 def _us_unselfintersect(pts):
@@ -18801,7 +18879,7 @@ def _us_ray_in_side_sector(r, a, b, n):
     return eps < d_br < d_ba - eps
 
 
-def _us_bend_outer(roads, seen, us_states, us_town, corners, extra_corners=()):
+def _us_bend_outer(roads, seen, us_states, us_town, corners, extra_corners=(), pavement=None):
     """US town curb/sidewalk/gutter joins across a road-end node's unused sides: the outer/reflex side of a two-road
     bend or Y, and the straight-through continuation (and full/bare transition) of a street split into Overture
     features. Each join is a mitre corner (none when the two ends already meet at one point) plus the sides whose
@@ -18817,7 +18895,7 @@ def _us_bend_outer(roads, seen, us_states, us_town, corners, extra_corners=()):
     if len(rows) < 2:
         return []
     street_lines = _us_street_lines(roads, seen)
-    pav = _us_pavement_segments(roads, seen)
+    pav = _us_pavement_segments(roads, seen) if pavement is None else pavement
     names = {}
     for fid, _spec, _pts, _l in roads:
         ent = seen.get(fid)
@@ -19001,15 +19079,11 @@ def _us_bend_outer(roads, seen, us_states, us_town, corners, extra_corners=()):
                 corner = {'arc': arc, 'inward': inward, 'outer': outer_pts, 'fill': None,
                           'road_sides': ((A['fid'], A['side']), (B['fid'], B['side']))}
                 _us_smooth_corner_outer(corner)
-                pav_j = pav
-                if A['state'] != B['state'] and A.get('name') and A.get('name') == B.get('name'):
-                    # (a full/bare transition of one street that changes width: the narrower curb sits half the
-                    # width step inside the wider carriageway by construction; test against the other streets)
-                    pav_j = _us_pavement_segments(roads, seen, exclude=(str(A['fid']), str(B['fid'])))
-                if _us_polyline_intrudes(arc, pav_j) or _us_polyline_intrudes(corner['outer'], pav_j):
-                    continue                # (never put a curb or sidewalk edge >1 m inside a street's pavement)
+                if _us_corner_intrudes(corner, pav):
+                    continue                # (never put a curb, gutter or sidewalk edge >1 m inside a street's pavement)
             if corner is None and (_us_seg_crosses_any(Q_A, Q_B, street_lines) or
-                                   _us_polyline_intrudes(np.array([Q_A, Q_B], np.float64), pav)):
+                                   _us_corner_intrudes({'arc': np.array([Q_A, Q_B]), 'outer': [],
+                                                        'inward': np.array([A['n'], B['n']])}, pav)):
                 continue
             paired.update((A['key'], B['key']))
             out.append({'node': node, 'sides': ((A['fid'], A['side']), (B['fid'], B['side'])),
@@ -19045,10 +19119,10 @@ def _us_line_at(line, s):
     return p[i] + f * (p[i + 1] - p[i])
 
 
-def _us_extend_to_bend(run, full_line, nodes, pavement=None):
+def _us_extend_to_bend(run, full_line, nodes, pavement=None, side=None, width=None, gutter_band=False):
     """Extend a run/line piece near one of `nodes` along its full polyline to the road end (node cross-section): the
-    blocked cut is undone for a US bend outer side so the corner joins it exactly. Never extends into a paved street
-    carriageway by more than 1 m. Returns (run, at_start, at_end)."""
+    blocked cut is undone for a US bend outer side so the corner joins it exactly. Never extends any curb, gutter or
+    sidewalk edge into a paved street carriageway by more than 1 m. Returns (run, at_start, at_end)."""
     p = np.asarray(run, np.float64)
     full = np.asarray(full_line, np.float64)
     if len(p) < 2 or len(full) < 2 or not nodes:
@@ -19094,9 +19168,24 @@ def _us_extend_to_bend(run, full_line, nodes, pavement=None):
                         ext.append(full[j])
                 ext.append(full[0])
             ext = np.asarray(ext, np.float64)
-            if pavement is not None and _us_polyline_intrudes(ext[:, :2], pavement,
-                                                              limit=US_PAVE_INTRUSION_M + 0.5):
-                continue                    # (never carry a curb or sidewalk edge deep into a carriageway)
+            if pavement is not None:
+                if gutter_band and side is not None and width is not None:
+                    from sidewalks import normals_2d
+                    nn = normals_2d(ext[:, :2]) * side
+                    hw = float(width) / 2.0
+                    if (_us_polyline_intrudes(ext[:, :2], pavement) or
+                            _us_polyline_intrudes(ext[:, :2] + nn * hw, pavement) or
+                            _us_polyline_intrudes(ext[:, :2] - nn * hw, pavement)):
+                        continue        # (never carry a gutter edge deep into a carriageway)
+                elif side is not None and width is not None:
+                    import sidewalks as _sw
+                    curb, out = _sw.run_geometry(ext, side, float(width), None)
+                    if (_us_polyline_intrudes(curb[:, :2], pavement) or
+                            _us_polyline_intrudes(curb[:, :2] + out * float(width), pavement) or
+                            _us_polyline_intrudes(curb[:, :2] - out * GUTTER["w"], pavement)):
+                        continue        # (never carry a curb, gutter or slab edge deep into a carriageway)
+                elif _us_polyline_intrudes(ext[:, :2], pavement):
+                    continue
             if len(ext) >= 2:
                 if which == -1:
                     p = np.vstack([p, ext[1:]]) if float(np.hypot(*(p[-1, :2] - ext[0, :2]))) < 1e-6 else np.vstack([p, ext])
@@ -19146,8 +19235,11 @@ def _us_snap_corners(corners, runs, road_lines=(), pavement=None):
                         continue                    # (never pull an arc end across a street centre line)
                     if pavement is not None:
                         probe = np.array([q, q + out[end_i] * float(rn["w"])], np.float64)
-                        if _us_pavement_max_depth(probe, pavement) > US_PAVE_INTRUSION_M + 0.5:
+                        if _us_polyline_max_depth(probe, pavement) > US_PAVE_INTRUSION_M:
                             continue                # (never pull a curb or slab edge deep into a carriageway)
+                        probe_g = np.array([q, q - out[end_i] * GUTTER["w"]], np.float64)
+                        if _us_polyline_max_depth(probe_g, pavement) > US_PAVE_INTRUSION_M:
+                            continue                # (nor a gutter edge)
                     if best is None or d < best[0]:
                         best = (d, q, out[end_i], float(rn["w"]))
             if best is None:
@@ -19165,14 +19257,17 @@ def _us_snap_corners(corners, runs, road_lines=(), pavement=None):
             z = outer[oi][2] if len(outer[oi]) >= 3 else float(arc[i, 2])
             outer[oi] = [float(q[0] + n[0] * w), float(q[1] + n[1] * w), z]
             changed = True
-        if changed and pavement is not None and (
-                _us_polyline_intrudes(arc, pavement, limit=US_PAVE_INTRUSION_M + 0.5) or
-                _us_polyline_intrudes(outer, pavement, limit=US_PAVE_INTRUSION_M + 0.5)):
+        if changed and pavement is not None and _us_corner_intrudes(
+                {"arc": arc, "outer": outer, "inward": inward}, pavement) and not _us_corner_intrudes(
+                {"arc": arc_old, "outer": outer_old, "inward": inward_old}, pavement):
             arc, inward, outer = arc_old, inward_old, [list(q) for q in outer_old]
             changed = False
         arc = _us_smooth_arc(arc)
         corner = {"arc": arc, "inward": inward, "outer": outer}
         _us_smooth_corner_outer(corner)
+        if pavement is not None and _us_corner_intrudes(corner, pavement) and not _us_corner_intrudes(
+                {"arc": arc_old, "outer": outer_old, "inward": inward_old}, pavement):
+            corner = {"arc": arc_old, "inward": inward_old, "outer": [list(q) for q in outer_old]}
         c["arc"], c["inward"], c["outer"] = corner["arc"], corner["inward"], corner["outer"]
 
 
@@ -19586,17 +19681,30 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             corners, jcuts, jramps, jlines, crosswalks, roads, us_states, us_town)
     outer_bends = []
     outer_bend_ctx = {}
+    us_gutter_corners = []
+    us_snap_corners = []
+    us_pav_ws = None
+    if line_country == "US" and us_states:
+        us_pav_ws = {}
+        for fid, spec, pts, _l in roads:
+            if fid not in seen:
+                continue
+            tp = joint_desc(road_copies.get(fid, [seen[fid][:2]]),
+                            lambda f: road_tapers(f, urban_fn, widths, left_hand))
+            if tp:
+                tla, tlo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+                us_pav_ws[fid] = taper_widths(spec.width, tp, tlo, tla)
+    us_pavement = _us_pavement_segments(roads, seen, ws_by_fid=us_pav_ws) \
+        if line_country == "US" and us_states else None
     if walks is not None and line_country == "US" and us_states:
         import roadcorners as _rc
         rings_s = {fid for fid, (f, i, sp) in seen.items() if is_ring(f, i)}
         bare_corners = _rc.find(roads, box, rings_s, bare_sides=us_bare) if us_bare else []
-        outer_bends = _us_bend_outer(roads, seen, us_states, us_town, corners, bare_corners)
+        outer_bends = _us_bend_outer(roads, seen, us_states, us_town, corners, bare_corners,
+                                     pavement=us_pavement)
         for b in outer_bends:
             for key in b["sides"]:
                 outer_bend_ctx.setdefault(key, []).append(b["node"])
-    us_gutter_corners = []
-    us_snap_corners = []
-    us_pavement = _us_pavement_segments(roads, seen) if line_country == "US" and us_states else None
     if walks is not None and line_country == "US" and us_states:
         for c in corners:
             if c.get("road_sides"):
@@ -20062,8 +20170,10 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                     if look.get("kerb_only"):
                         cuts = cuts + kerb_cuts.get((fid, side), [])
                     for cpiece, (j0, j1) in junctions.apply_cuts(piece, cuts):
+                        slab = None if detached or (look.get("median") and line_country != "US") else \
+                            (w / 2, curb_blockers if look.get("median") else slab_blockers)
                         pieces = (densify(simplify(r0)) for r0 in cut_outside(
-                            cpiece, wb, 0.5, slab=None if detached or look.get("median") else (w / 2, slab_blockers)))
+                            cpiece, wb, 0.5, slab=slab))
                         for run in (pieces if detached else (r for p in pieces for r in _on_level(frame, elev, p))):
                             if len(run) < 2:
                                 continue
@@ -20071,7 +20181,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                             at_j1 = j1 and dnp.hypot(*(run[-1, :2] - cpiece[-1, :2])) < 0.6
                             if outer_bend_ctx and (fid, side) in outer_bend_ctx:
                                 run, _bs, _be = _us_extend_to_bend(run, line, outer_bend_ctx[(fid, side)],
-                                                                   pavement=us_pavement)
+                                                                   pavement=us_pavement, side=side, width=w)
                                 at_j0 = at_j0 or _bs
                                 at_j1 = at_j1 or _be
                             runs_near.append({"pts": run, "side": side, "w": w, "fid": fid, "j": (at_j0, at_j1),
@@ -20120,7 +20230,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                     runs_piece = [run]
                     if outer_bend_ctx and gutter and (fid, side) in outer_bend_ctx:
                         run, _bs, _be = _us_extend_to_bend(run, line, outer_bend_ctx[(fid, side)],
-                                                           pavement=us_pavement)
+                                                           pavement=us_pavement, side=side, width=w,
+                                                           gutter_band=True)
                         runs_piece = clip_polyline(run, *box)
                     for rr in runs_piece:
                         for c in split(densify(simplify(rr))):
@@ -20150,6 +20261,15 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             _us_snap_corners(us_snap_corners, runs_near,
                              [(str(fid), np.asarray(pts, np.float64)[:, :2]) for fid, _sp, pts, _l in roads
                               if len(pts) >= 2], pavement=us_pavement)
+        if line_country == "US" and us_pavement is not None:
+            bad_ids = {id(w["corner"]) for w in walks
+                       if "corner" in w and _us_corner_intrudes(w["corner"], us_pavement)}
+            if bad_ids:
+                walks[:] = [w for w in walks if "corner" not in w or id(w["corner"]) not in bad_ids]
+                us_gutter_corners[:] = [c for c in us_gutter_corners if id(c) not in bad_ids]
+                outer_bends[:] = [b for b in outer_bends
+                                  if b.get("corner") is None or id(b["corner"]) not in bad_ids]
+                return_corners[:] = [c for c in return_corners if id(c) not in bad_ids]
         runs_near = join_walk_ends(runs_near, list(walk_cuts) + rail_cuts + circle_cuts  # (a cut's gap stays open: a driveway, a railway)
                                    + [(mapped[:, :2], 2.9) for _, mapped, _ in mapped_walks],
                                    *((tr, ring_m) if roads else ()))
@@ -20374,8 +20494,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                         done.add((cj, ej))
                         seg = np.array([[float(qi[0]), float(qi[1]), float(qi[2])],
                                         [float(qj[0]), float(qj[1]), float(qj[2])]], np.float64)
-                        if _us_polyline_intrudes(seg[:, :2], us_pavement):
-                            continue            # (never run a gutter >1 m into a paved street carriageway)
+                        if _us_gutter_strip_intrudes(seg, us_pavement):
+                            continue            # (never run a gutter edge >1 m into a paved street carriageway)
                         ch = _chunk(GUTTER, GUTTER["w"], seg)
                         chunks.append(ch)
                         gutter_keys[id(ch)] = key
