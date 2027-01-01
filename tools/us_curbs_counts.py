@@ -14,6 +14,7 @@ ap.add_argument('--live-osm-xml', default=None)
 ap.add_argument('--live-osm-fetched-utc', default=None)
 ap.add_argument('--live-osm-bbox', default='-117.778,33.882,-117.770,33.891')
 ap.add_argument('--only', default=None, help='comma-separated city names to run (default all)')
+ap.add_argument('--compare-base-json', default=None, help='base-run JSON to add base-vs-head city-wide/spot comparison')
 a = ap.parse_args()
 sys.path.insert(0, os.path.join(os.path.abspath(a.code), 'server'))
 import mapdata, netfetch, mapcells, geodesy, roads, surface, sidewalks, islands
@@ -33,22 +34,27 @@ LIVE_TAG_ATTRS = {
 
 def load_live_ways(path=None, bbox=None):
     """{way id: {version, timestamp, changeset, tags}} + provenance from the OSM API map response."""
+    import hashlib
+    box = bbox or a.live_osm_bbox
     if path:
         with open(path, 'rb') as fh:
             data = fh.read()
-        src = {'xml': os.path.abspath(path)}
+        src = {'xml': os.path.abspath(path), 'file': os.path.basename(path), 'bbox': box}
         if a.live_osm_fetched_utc:
             src['fetched_utc'] = a.live_osm_fetched_utc
         else:
             src['fetched_utc'] = datetime.datetime.fromtimestamp(os.path.getmtime(path), datetime.timezone.utc).isoformat()
-        src['url'] = 'https://api.openstreetmap.org/api/0.6/map?bbox=' + (bbox or a.live_osm_bbox)
+        src['url'] = 'https://api.openstreetmap.org/api/0.6/map?bbox=' + box
+        src['bytes'] = len(data)
+        src['sha256'] = hashlib.sha256(data).hexdigest()
     else:
-        src = {'url': 'https://api.openstreetmap.org/api/0.6/map?bbox=' + bbox, 'bbox': bbox}
+        src = {'url': 'https://api.openstreetmap.org/api/0.6/map?bbox=' + box, 'bbox': box}
         src['fetched_utc'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        req = urllib.request.Request(src['url'], headers={'User-Agent': 'BeamNG.Earth us_curbs_counts (MYE-219)'})
+        req = urllib.request.Request(src['url'], headers={'User-Agent': 'BeamNG.Earth us_curbs_counts (MYE-231)'})
         with urllib.request.urlopen(req, timeout=180) as r:
             data = r.read()
         src['bytes'] = len(data)
+        src['sha256'] = hashlib.sha256(data).hexdigest()
     root = ET.fromstring(data)
     ways = {}
     for w in root.findall('way'):
@@ -411,7 +417,9 @@ def count_overlap_faults(frame, walks_all, chunks_all, in_scope_fids):
                 continue
             X = _proper_cross_count(a, b)
             if X is not None:
-                add_ev('cross', mi, X, {'other_kind': mj['kind'], 'other_sides': mj.get('sides')})
+                eg = min(float(np.hypot(*(X - q))) for q in (a[0], a[-1], b[0], b[-1]))
+                add_ev('cross', mi, X, {'other_kind': mj['kind'], 'other_sides': mj.get('sides'),
+                                        'end_gap_m': round(eg, 3)})
             L = _double_len(a, b)
             if L >= 2.0:
                 mid = a[len(a) // 2]
@@ -425,7 +433,8 @@ def count_overlap_faults(frame, walks_all, chunks_all, in_scope_fids):
                 continue
             X = _proper_cross_count(a, b)
             if X is not None:
-                add_ev('gutter_cross', mi, X)
+                eg = min(float(np.hypot(*(X - q))) for q in (a[0], a[-1], b[0], b[-1]))
+                add_ev('gutter_cross', mi, X, {'end_gap_m': round(eg, 3)})
             L = _double_len(a, b)
             if L >= 2.0:
                 mid = a[len(a) // 2]
@@ -1039,6 +1048,34 @@ def count_city(name, lat, lon, tiles, md, surf, live_ways=None, live_applied=Non
     cross = count_centerline_crossings(frame, walks_all, chunks_all, rows_all, in_scope_fids)
     pave = count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf)
     ov = count_overlap_faults(frame, walks_all, chunks_all, in_scope_fids)
+    spot_cross = sum(s['crossings_within_30m'] for s in cross['reported_spot_crossings'])
+    spot_ov = sum(s['overlap_faults_within_30m'] for s in ov['reported_spot_overlaps'])
+    spot_pave = sum(s['intrusion_points_within_30m'] for s in pave['pavement_intrusion_spots'])
+    spot_gut_over = sum(s['gutter_end_points_over_1m'] for s in pave['gutter_at_spots'])
+    spot_pave_max = max([float(s['max_depth_m']) for s in pave['pavement_intrusion_spots']] or [0.0])
+    counts_summary = {
+        'city_wide': {
+            'centerline_crossings': cross['centerline_crossings'],
+            'overlap_faults': ov['overlap_faults'],
+            'pavement_intrusion_points_over_1m': pave['pavement_intrusion_points_over_1m'],
+            'pavement_intrusion_max_exact_m': round(float(pave['pavement_intrusion_max_exact']), 4),
+            'in_scope_sides': total_sides,
+            'sides_no_curb': no_curb,
+            'overlap_faults_by_fault': dict(sorted(__import__('collections').Counter(
+                e.get('fault') for e in ov.get('overlap_fault_events', [])).items())),
+            'overlap_faults_by_piece_kind': dict(sorted(__import__('collections').Counter(
+                e.get('kind') for e in ov.get('overlap_fault_events', [])).items())),
+        },
+        'reported_spots': {
+            'centerline_crossings': spot_cross,
+            'overlap_faults': spot_ov,
+            'pavement_intrusion_points_over_1m': spot_pave,
+            'pavement_intrusion_max_depth_m': round(spot_pave_max, 4),
+            'gutter_end_points_over_1m': spot_gut_over,
+        },
+        'note': ('reporting reported-spot values separately from city-wide totals: a per-spot zero does not imply '
+                 'zero city-wide overlap/intrusion residuals; compare head vs base with --compare-base-json'),
+    }
     res = {'city': name, 'tiles': tiles, 'junction_nodes': int(len(jnodes)),
            'in_scope_sides': total_sides, 'sides_no_curb': no_curb,
            'curb_ends_compared': len(curb_ends), 'loose_curb_ends_at_corners': curb_loose,
@@ -1047,7 +1084,7 @@ def count_city(name, lat, lon, tiles, md, surf, live_ways=None, live_applied=Non
            'curb_loose_sample': [d['q'] for d in curb_det[:10]],
            'gutter_loose_sample': [d['q'] for d in gutter_det[:10]],
            'curb_loose_all': curb_det, 'gutter_loose_all': gutter_det,
-           **cross, **pave, **ov,
+           **cross, **pave, **ov, 'summary': counts_summary,
            'seconds': round(time.time() - t0, 1)}
     print(json.dumps(res), flush=True)
     return res
@@ -1058,7 +1095,7 @@ def main():
     f = netfetch.Fetcher(stats_dir=os.path.join(cache, 'netstats'), offline=a.offline)
     md = mapdata.MapData(cache, f)
     surf = surface.Surface(md)
-    out = {'release': None, 'osm_tags_build': None, 'v2': sidewalks.V2, 'live_tags': bool(a.live_tags), 'cities': []}
+    out = {'code': os.path.abspath(a.code), 'release': None, 'osm_tags_build': None, 'v2': sidewalks.V2, 'live_tags': bool(a.live_tags), 'cities': []}
     live_ways = live_src = None
     live_applied, seen_feats = {}, set()
     if a.live_tags:
@@ -1085,6 +1122,57 @@ def main():
         try: surf.close()
         except Exception: pass
         md.close(); f.close()
+    out['reporting_note'] = ('Per-spot zeros and city-wide residual totals are separate; city-wide overlap/intrusion '
+                             'counts are residual (not zero-total) and must be compared base vs head '
+                             '(--compare-base-json).')
+    if a.compare_base_json:
+        with open(a.compare_base_json) as fh:
+            bj = json.load(fh)
+        bmap = {c['city']: c for c in bj.get('cities', [])}
+        cmp = {}
+        for c in out['cities']:
+            b = bmap.get(c['city'])
+            if b is None:
+                continue
+            hs, bs = c['summary'], b.get('summary')
+            if bs is None:
+                bs = {
+                    'city_wide': {
+                        'centerline_crossings': b.get('centerline_crossings'),
+                        'overlap_faults': b.get('overlap_faults'),
+                        'pavement_intrusion_points_over_1m': b.get('pavement_intrusion_points_over_1m'),
+                        'pavement_intrusion_max_exact_m': b.get('pavement_intrusion_max_exact'),
+                        'in_scope_sides': b.get('in_scope_sides'),
+                        'sides_no_curb': b.get('sides_no_curb'),
+                    },
+                    'reported_spots': {
+                        'centerline_crossings': sum(s['crossings_within_30m'] for s in b.get('reported_spot_crossings', [])),
+                        'overlap_faults': sum(s['overlap_faults_within_30m'] for s in b.get('reported_spot_overlaps', [])),
+                        'pavement_intrusion_points_over_1m': sum(s['intrusion_points_within_30m'] for s in b.get('pavement_intrusion_spots', [])),
+                        'pavement_intrusion_max_depth_m': max([float(s['max_depth_m']) for s in b.get('pavement_intrusion_spots', [])] or [0.0]),
+                        'gutter_end_points_over_1m': sum(s['gutter_end_points_over_1m'] for s in b.get('gutter_at_spots', [])),
+                    },
+                }
+            checks = {}
+            no_worse = True
+            for scope in ('city_wide', 'reported_spots'):
+                checks[scope] = {}
+                for key in ('centerline_crossings', 'overlap_faults', 'pavement_intrusion_points_over_1m',
+                            'gutter_end_points_over_1m'):
+                    h = hs[scope].get(key)
+                    bv = bs[scope].get(key)
+                    if h is None or bv is None:
+                        continue
+                    ok = float(h) <= float(bv)
+                    no_worse = no_worse and ok
+                    checks[scope][key] = {'base': bv, 'head': h, 'head_no_worse': ok}
+            cmp[c['city']] = {'base_code': bj.get('code'), 'base_release': bj.get('release'),
+                              'base_osm_tags_build': bj.get('osm_tags_build'),
+                              'human_review': 'Keep per-spot zeros separate from city-wide residuals.',
+                              'goal': 'nothing new/worse than base on every count', 'checks': checks,
+                              'head_no_worse_than_base': no_worse}
+        out['comparison'] = {'base_json': os.path.abspath(a.compare_base_json), 'cities': cmp}
+        print('COMPARED', json.dumps(cmp))
     with open(a.json, 'w') as fh:
         json.dump(out, fh, indent=1)
     print('WROTE', a.json)

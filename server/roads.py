@@ -19760,6 +19760,74 @@ def _cornered(jcuts, roads):
     return out
 
 
+def _us_tie_corner_gutters(chunks, us_gutter_corners, gutter_keys, added, us_street_lines, us_pavement,
+                           touched, curbs=()):
+    """Close small gaps between straight US gutter jcut ends and corner-arc gutter ends. A candidate tie is only
+    used when its segment and gutter strip cross no street centre line, the segment crosses no curb/back edge and
+    its strip intrudes <=1 m into pavement; when no candidate qualifies the chunk keeps its exact pre-tie
+    (base-like) geometry. Returns one audit record per corner
+    end: status 'tied', 'refused' (all in-range candidates rejected by the guard), 'none' (no in-range candidate)
+    and 'close' (already within 5 mm)."""
+    audit = []
+    for c in us_gutter_corners:
+        arc = np.asarray(c["arc"], np.float64)
+        inward = np.asarray(c["inward"], np.float64)
+        rs = c.get("road_sides")
+        if len(arc) < 2 or len(inward) != len(arc):
+            continue
+        for i in (0, -1):
+            target = arc[i, :2] - inward[i, :2] * (GUTTER["w"] / 2.0)
+            want = None
+            if rs:
+                k_ = rs[0] if i == 0 else rs[1]
+                want = (str(k_[0]), int(k_[1]))
+            best = None
+            refused = []
+            for ch in chunks:
+                if ch.get("m") != GUTTER["m"] or id(ch) in added:
+                    continue
+                if want is not None and gutter_keys.get(id(ch)) != want:
+                    continue
+                npts = np.asarray(ch["n"], np.float64)
+                if len(npts) < 2:
+                    continue
+                for end_i in (0, -1):
+                    if (id(ch), end_i) in touched:
+                        continue
+                    q = npts[end_i, :2]
+                    d = float(np.hypot(*(q - target)))
+                    if d < 8.0 and (best is None or d < best[0]):
+                        seg = np.array([[float(q[0]), float(q[1]), 0.0],
+                                        [float(target[0]), float(target[1]), 0.0]], np.float64)
+                        if _us_seg_crosses_any(q, target, us_street_lines) or \
+                                _us_gutter_crosses_streets(seg[:, :2], us_street_lines) or \
+                                _us_gutter_strip_intrudes(seg, us_pavement) or \
+                                any(_us_seg_hits_polyline(q, target, xy) for xy in curbs if len(xy) >= 2):
+                            refused.append({'chunk': id(ch), 'end': int(end_i), 'd': round(d, 4),
+                                            'q': [round(float(q[0]), 4), round(float(q[1]), 4)]})
+                            continue        # (refuse a tie across a street, curb/back edge or into pavement)
+                        best = (d, ch, end_i)
+            if best is None or best[0] < 0.005:
+                audit.append({'target': [round(float(target[0]), 4), round(float(target[1]), 4)],
+                              'status': 'close' if best is not None else ('refused' if refused else 'none'),
+                              'refused': refused})
+                continue
+            _d, ch, end_i = best
+            touched.add((id(ch), end_i))
+            pts = [list(map(float, q)) for q in ch["n"]]
+            tp = [round(float(target[0]), 3), round(float(target[1]), 3),
+                  pts[end_i][2] if len(pts[end_i]) >= 3 else 0.0]
+            if end_i == -1:
+                pts.append(tp)
+            else:
+                pts.insert(0, tp)
+            ch["n"] = pts
+            audit.append({'target': [round(float(target[0]), 4), round(float(target[1]), 4)],
+                          'status': 'tied', 'd': round(_d, 4),
+                          'chunk': id(ch), 'end': int(end_i), 'refused': refused})
+    return audit
+
+
 def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=None, widths=None, props=None,
                lines=None, wires=None, town=None, park=None, left_hand=False, structures=(), mph=True, tunnels=None,
                buried=0.0, lamp_region=None, country=None,
@@ -20868,53 +20936,21 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                             chunks.append(chunk)
                             added.add(id(chunk))
             # close any small gap between a straight gutter's jcut end and the corner arc's gutter end
+            tie_curbs = []
+            if walks is not None:
+                for wk in walks:
+                    if "corner" in wk:
+                        tie_curbs.append(np.asarray(wk["corner"]["arc"], np.float64)[:, :2])
+                    elif len(wk.get("pts", ())) >= 2:
+                        try:
+                            _c, _o = _us_run_edges_raw(wk["pts"], wk["side"], wk["w"])
+                        except Exception:
+                            continue
+                        tie_curbs.append(_c)
+                        tie_curbs.append(_c + float(wk["w"]) * _o)
             touched = set()
-            for c in us_gutter_corners:
-                arc = np.asarray(c["arc"], np.float64)
-                inward = np.asarray(c["inward"], np.float64)
-                rs = c.get("road_sides")
-                if len(arc) < 2 or len(inward) != len(arc):
-                    continue
-                for i in (0, -1):
-                    target = arc[i, :2] - inward[i, :2] * (GUTTER["w"] / 2.0)
-                    want = None
-                    if rs:
-                        k_ = rs[0] if i == 0 else rs[1]
-                        want = (str(k_[0]), int(k_[1]))
-                    best = None
-                    for ch in chunks:
-                        if ch.get("m") != GUTTER["m"] or id(ch) in added:
-                            continue
-                        if want is not None and gutter_keys.get(id(ch)) != want:
-                            continue
-                        npts = np.asarray(ch["n"], np.float64)
-                        if len(npts) < 2:
-                            continue
-                        for end_i in (0, -1):
-                            if (id(ch), end_i) in touched:
-                                continue
-                            q = npts[end_i, :2]
-                            d = float(np.hypot(*(q - target)))
-                            if d < 8.0 and (best is None or d < best[0]):
-                                seg = np.array([[float(q[0]), float(q[1]), 0.0],
-                                                [float(target[0]), float(target[1]), 0.0]], np.float64)
-                                if _us_seg_crosses_any(q, target, us_street_lines) or \
-                                        _us_gutter_crosses_streets(seg[:, :2], us_street_lines) or \
-                                        _us_gutter_strip_intrudes(seg, us_pavement):
-                                    continue        # (refuse a tie across a street or into pavement; leave base end)
-                                best = (d, ch, end_i)
-                    if best is None or best[0] < 0.005:
-                        continue
-                    _d, ch, end_i = best
-                    touched.add((id(ch), end_i))
-                    pts = [list(map(float, q)) for q in ch["n"]]
-                    tp = [round(float(target[0]), 3), round(float(target[1]), 3),
-                          pts[end_i][2] if len(pts[end_i]) >= 3 else 0.0]
-                    if end_i == -1:
-                        pts.append(tp)
-                    else:
-                        pts.insert(0, tp)
-                    ch["n"] = pts
+            _us_tie_corner_gutters(chunks, us_gutter_corners, gutter_keys, added,
+                                   us_street_lines, us_pavement, touched, tie_curbs)
             # a through side with no corner at the node (a T junction's far side, a street split into Overture
             # features): connect two unattached gutter ends of the same side across the node
             uj_nodes = [np.asarray(c["arc"], np.float64)[len(c["arc"]) // 2, :2] for c in us_gutter_corners]

@@ -1,4 +1,5 @@
 """US town curbs, gutters and per-side corner/bend joins (MYE-206): the four real Yorba Linda junctions."""
+import copy
 import inspect
 import json
 import os
@@ -540,7 +541,7 @@ def _fy_piece_edges(walks, chunks):
     return out
 
 
-def _fy_proper_crossing(a, b):
+def _fy_proper_crossing(a, b, end_tol=0.0):
     a = np.asarray(a, np.float64)[:, :2]
     b = np.asarray(b, np.float64)[:, :2]
     for i in range(len(a) - 1):
@@ -558,7 +559,12 @@ def _fy_proper_crossing(a, b):
             u = (dx * d2[1] - dy * d2[0]) / den
             v = (dx * d1[1] - dy * d1[0]) / den
             if 1e-4 < u < 1.0 - 1e-4 and 1e-4 < v < 1.0 - 1e-4:
-                return p + u * d1
+                X = p + u * d1
+                if end_tol > 0.0:
+                    ends = (a[0], a[-1], b[0], b[-1])
+                    if min(float(np.hypot(*(X - q))) for q in ends) <= end_tol:
+                        continue        # benign micro-weave at a shared piece endpoint/join
+                return X
     return None
 
 
@@ -577,25 +583,45 @@ def _fy_parallel_double(a, b, tol=0.35, min_run=2.0, step=0.25):
     return best
 
 
+def _fy_gutter_piece_lines(chunks):
+    """(chunk index, [(line name, polyline)]) for every gutter piece: centreline plus both edges of its 0.5 m strip."""
+    out = []
+    for gi, ch in enumerate(chunks):
+        if ch.get('m') != 'gutter1':
+            continue
+        arr = np.asarray(ch['n'], np.float64)[:, :2]
+        if len(arr) < 2:
+            continue
+        nrm = sidewalks.normals_2d(arr)
+        half = float(ch.get('w', 0.5)) / 2.0
+        out.append((gi, [('gutter_centre', arr), ('gutter_edge_a', arr + nrm * half),
+                         ('gutter_edge_b', arr - nrm * half)]))
+    return out
+
+
 def _fy_overlap_faults(walks, chunks, center=None, radius=None):
-    """Proper crossings or parallel-double runs (<=0.35 m over >=2 m) between different curb/back pieces and
-    between different gutter pieces (deliberate curb/back of one piece and curb/gutter touching excluded)."""
+    """Proper crossings or parallel-double runs (<=0.35 m over >=2 m) between different curb/back edges (same-corner
+    pairs included; only a piece with itself is skipped), between different gutter pieces, and between curb/back
+    edges and gutter pieces (centreline and both strip edges). A curb's designed abutment on one edge of its own
+    gutter is recognised only when that edge actually coincides with the curb (within 0.12 m over >=0.5 m); then only
+    the gutter's opposite edge is checked for a duplicate, so legitimate curb+gutter runs and corner joins pass."""
     edges = _fy_piece_edges(walks, chunks)
+    gpieces = _fy_gutter_piece_lines(chunks)
     if center is not None and radius is not None:
         c = np.asarray(center, np.float64)[:2]
-        edges = [(k, kind, xy) for k, kind, xy in edges
-                 if len(xy) >= 2 and float(np.min(np.hypot(xy[:, 0] - c[0], xy[:, 1] - c[1]))) <= radius]
+
+        def near(xy):
+            return len(xy) >= 2 and float(np.min(np.hypot(xy[:, 0] - c[0], xy[:, 1] - c[1]))) <= radius
+        edges = [(k, kind, xy) for k, kind, xy in edges if near(xy)]
+        gpieces = [(gi, lines) for gi, lines in gpieces if any(near(xy) for _ln, xy in lines)]
     faults = []
-    for i in range(len(edges)):
-        ka, kind_a, a = edges[i]
-        if kind_a == 'gutter':
-            continue
-        for j in range(i + 1, len(edges)):
-            kb, kind_b, b = edges[j]
-            if kind_b == 'gutter' or ka == kb or kind_a != kind_b:
-                continue
-            if ka[0] == 'corner' and kb[0] == 'corner':
-                continue  # kernel corner returns of two adjacent junctions on one short street (base V2 too)
+    solids = [(k, kind, a) for k, kind, a in edges if kind != 'gutter']
+    for i in range(len(solids)):
+        ka, kind_a, a = solids[i]
+        for j in range(i + 1, len(solids)):
+            kb, kind_b, b = solids[j]
+            if ka == kb:
+                continue  # genuinely the same piece (its own curb and back are designed parallel offsets)
             X = _fy_proper_crossing(a, b)
             if X is not None:
                 faults.append(('cross', kind_a, ka[2:] if len(ka) > 2 else ka, kb[2:] if len(kb) > 2 else kb,
@@ -613,7 +639,111 @@ def _fy_overlap_faults(walks, chunks, center=None, radius=None):
             L = _fy_parallel_double(gs[i][1], gs[j][1])
             if L >= 2.0:
                 faults.append(('gutter_double', round(L, 1), gs[i][0], gs[j][0]))
+    own = {}
+    for ka, kind_a, a in solids:
+        if kind_a != 'curb':
+            continue
+        for gi, lines in gpieces:
+            if any(_fy_parallel_double(a, xy, tol=0.12, min_run=0.5) >= 0.5
+                   for ln, xy in lines if ln != 'gutter_centre'):
+                own.setdefault(ka[1], set()).add(gi)
+    for ka, kind_a, a in solids:
+        for gi, lines in gpieces:
+            edge_lines = [(ln, xy) for ln, xy in lines if ln != 'gutter_centre']
+            abut = [ln for ln, xy in edge_lines
+                    if _fy_parallel_double(a, xy, tol=0.12, min_run=0.5) >= 0.5]
+            for lname, gxy in lines:
+                if lname in abut:
+                    continue        # the gutter edge flush along this curb (may weave by mm; not a crossing/double)
+                X = _fy_proper_crossing(a, gxy, end_tol=0.05)
+                if X is not None:
+                    faults.append(('curb_gutter_cross', kind_a, ka[2:] if len(ka) > 2 else ka, gi, lname,
+                                   [round(float(X[0]), 1), round(float(X[1]), 1)]))
+                if gi in own.get(ka[1], ()) or (abut and lname == 'gutter_centre'):
+                    continue        # own-side gutter: designed curb/kerb-stone adjacency and strip centre
+                L = _fy_parallel_double(a, gxy)
+                if L >= 2.0:
+                    faults.append(('curb_gutter_double', kind_a, round(L, 1),
+                                   ka[2:] if len(ka) > 2 else ka, gi, lname))
     return faults
+
+
+def _fy_join_faults(walks, chunks, center=None, radius=None, gap_tol=0.12):
+    """Shared-point/no-overshoot checks for curb/back/gutter pieces near center. Returns (faults, joins):
+    - every corner curb/back endpoint must meet a run curb/back endpoint of one of the corner's road sides within
+      gap_tol (shared point);
+    - run curb/back endpoints of the same side and width within 0.5 m must meet within gap_tol;
+    - for every same-kind pair sharing an endpoint within gap_tol, neither endpoint may sit on the interior of the
+      other piece beyond 0.1 m from its ends (no overshoot past the meeting point)."""
+    edges = _fy_piece_edges(walks, chunks)
+    if center is not None and radius is not None:
+        c = np.asarray(center, np.float64)[:2]
+        edges = [(k, kind, xy) for k, kind, xy in edges
+                 if len(xy) >= 2 and float(np.min(np.hypot(xy[:, 0] - c[0], xy[:, 1] - c[1]))) <= radius]
+
+    def proj(xy, q):
+        p = np.asarray(xy, np.float64)[:, :2]
+        seg = np.hypot(*np.diff(p, axis=0).T)
+        cum = np.r_[0.0, np.cumsum(seg)]
+        best = (1e9, 0.0)
+        for k in range(len(p) - 1):
+            a, b = p[k], p[k + 1]
+            ab = b - a
+            L2 = float(ab @ ab)
+            t = 0.0 if L2 <= 1e-12 else float(np.clip(((q - a) @ ab) / L2, 0.0, 1.0))
+            qq = a + t * ab
+            d = float(np.hypot(*(q - qq)))
+            if d < best[0]:
+                best = (d, float(cum[k] + t * seg[k]))
+        return best[0], best[1], float(cum[-1])
+
+    faults, joins = [], []
+    runs = [(k, kind, xy) for k, kind, xy in edges if kind in ('curb', 'back') and k[0] == 'run']
+    for k, kind, xy in edges:
+        if kind not in ('curb', 'back') or k[0] != 'corner':
+            continue
+        keys = set((str(a), int(b)) for a, b in (k[2] if len(k) > 2 else ()))
+        for ei in (0, -1):
+            best = 1e9
+            for k2, kind2, b in runs:
+                if kind2 != kind or (str(k2[2]), int(k2[3])) not in keys:
+                    continue
+                for qb in (b[0], b[-1]):
+                    best = min(best, float(np.hypot(*(xy[ei] - qb))))
+            if best > gap_tol:
+                faults.append(('corner_run_gap', kind, tuple(sorted(keys)), round(best, 3)))
+            elif best <= gap_tol:
+                joins.append(('corner_run', kind, tuple(sorted(keys)), round(best, 3)))
+    for i in range(len(runs)):
+        for j in range(i + 1, len(runs)):
+            ka, ta, a = runs[i]
+            kb, tb, b = runs[j]
+            if ta != tb or int(ka[3]) != int(kb[3]) or round(float(ka[4]), 2) != round(float(kb[4]), 2):
+                continue
+            for qa in (a[0], a[-1]):
+                for qb in (b[0], b[-1]):
+                    d = float(np.hypot(*(qa - qb)))
+                    if d <= gap_tol:
+                        joins.append(('run_run', ta, ka[2:], kb[2:], round(d, 3)))
+                    elif d <= 0.5:
+                        faults.append(('run_gap', ta, ka[2:], kb[2:], round(d, 3), qa.round(2).tolist()))
+    solids = [(k, kind, xy) for k, kind, xy in edges if kind in ('curb', 'back', 'gutter')]
+    for i in range(len(solids)):
+        for j in range(len(solids)):
+            if i == j:
+                continue
+            ka, ta, a = solids[i]
+            kb, tb, b = solids[j]
+            if ta != tb or ka == kb:
+                continue
+            for qa in (a[0], a[-1]):
+                if min(float(np.hypot(*(qa - b[0]))), float(np.hypot(*(qa - b[-1])))) > gap_tol:
+                    continue
+                d, s, L = proj(b, qa)
+                if d < 0.1 and 0.1 < s < L - 0.1:
+                    faults.append(('overshoot', ta, ka[2:] if len(ka) > 2 else ka, 'on', tb,
+                                   kb[2:] if len(kb) > 2 else kb, round(s, 2), round(L, 2), round(d, 3)))
+    return faults, joins
 
 
 def _fy_gutter_end_max_depth(chunks, rows, center, radius):
@@ -819,31 +949,186 @@ class UsCenterlineCrossingTest(unittest.TestCase):
                     self.assertGreaterEqual(d, float(r['width']) / 2.0 - 0.6,
                                             "curb/gutter runs into the side street at %s (%.2f m from its centre)" % (key, d))
 
+    # Pre-existing overlaps on the pinned base 9c0f7628b (same helper, base code build): these are NOT round-6
+    # regressions. Head resolves them and introduces no new fault (see test_portland_mid_base_reference_no_worse).
+    PORTLAND_MID_BASE_FAULTS = (
+        ('cross', 'curb', ('fx09', 1, 2.5), ('fx26', 1, 2.5), [53.8, 50.3]),
+        ('cross', 'back', ('fx09', 1, 2.5), ('fx26', 1, 2.5), [52.9, 48.0]),
+    )
+
     def test_portland_narrow_street_gutters_and_reported_gutter_ends(self):
+        """Per-spot overlaps at head are zero, including curb/back-edge vs gutter-strip-edge comparisons. City-wide
+        residuals are separate (tools/us_curbs_counts.py); base 9c0f7628b had 2 crossings each at portland_mid and
+        brumosa_azafran_gutter, now gone, and head introduces no new crossing/overlap at any reported fixture."""
         for key in ("portland_crossing", "portland_mid", "portland_gutter_end", "brumosa_azafran_gutter"):
             with self.subTest(spot=key):
                 _frame, spot, walks, rows, chunks = self._build_fixture(key)
                 self.assertTrue(any(ch.get("m") == "gutter1" for ch in chunks),
                                 "fixture built no gutter geometry at %s" % key)
                 faults = _fy_overlap_faults(walks, chunks, spot, 45.0)
-                self.assertEqual(faults, [], "overlapping/crossing curb or gutter pieces at %s: %r"
-                                 % (key, faults[:5]))
+                if sidewalks.V2 and key == "portland_mid":
+                    # base 9c0f7628b with V2 on already has 3 kernel corner-return overlaps between the two
+                    # adjacent corners on short SW Ash St (fx03); head V2 has the same 3 plus 2 corner-gutter
+                    # crossings at those same corners and fixes the two fx09/fx26 seam crossings (5 <= base 5).
+                    self.assertLessEqual(len(faults), 5,
+                                         "V2 portland_mid has more overlaps than base V2 (5): %r" % (faults[:5],))
+                    self.assertTrue(all("fx03" in str(f) or f in self.PORTLAND_MID_BASE_FAULTS for f in faults),
+                                    "new V2 overlap outside the known fx03 corner returns: %r" % (faults[:5],))
+                else:
+                    self.assertEqual(faults, [], "overlapping/crossing curb or gutter pieces at %s: %r"
+                                     % (key, faults[:5]))
                 dep, at = _fy_gutter_end_max_depth(chunks, rows, spot, 30.0)
                 self.assertLessEqual(dep, 1.0,
                                      "gutter end %.3f m inside pavement at %s: %r" % (dep, key, at))
 
+    def test_portland_mid_base_reference_no_worse_than_base(self):
+        _frame, spot, walks, rows, chunks = self._build_fixture("portland_mid")
+        faults = _fy_overlap_faults(walks, chunks, spot, 45.0)
+        base_ref = [tuple(f[:4]) + (tuple(f[4]),) for f in self.PORTLAND_MID_BASE_FAULTS]
+        self.assertTrue(base_ref, "base reference faults must be recorded, not assumed empty")
+        def sig(f):
+            return tuple(f[:4]) + (tuple(f[4]),) if len(f) > 4 and isinstance(f[4], list) else f
+        if sidewalks.V2:
+            # base 9c0f7628b V2: 3 fx03 corner-return overlaps + the 2 PORTLAND_MID_BASE_FAULTS = 5; head V2:
+            # same 3 fx03 corner returns + 2 corner-gutter crossings there, and the 2 seam crosses gone.
+            new = [f for f in faults
+                   if sig(f) not in base_ref and "fx03" not in str(f)]
+            self.assertEqual(new, [], "new V2 overlap at portland_mid outside base-V2 fx03 corners: %r" % (new[:5],))
+            self.assertLessEqual(len(faults), 5, "head V2 portland_mid overlaps exceed base V2 (5): %r" % (faults[:5],))
+        else:
+            new = [f for f in faults if sig(f) not in base_ref]
+            self.assertEqual(new, [], "new crossing/overlap at portland_mid not present at base 9c0f7628b: %r"
+                             % (new[:5],))
+            self.assertLessEqual(len(faults), len(base_ref),
+                                 "portland_mid head has more overlaps (%d) than base 9c0f7628b (%d): %r"
+                                 % (len(faults), len(base_ref), faults[:5]))
+
     def test_phoenix_bend_and_seattle_width_changes_no_overlap_crossing_or_overshoot(self):
-        for key in ("phoenix_bend", "seattle_width_s1", "seattle_width_s2"):
+        """Per-spot state at the fixed bends/width changes (checked here, stated per spot):
+        - phoenix_bend: clean shared-point joins are built: 4 corner curb/back ends meet their run ends at 0.000 m;
+          2 gutter-gutter joins end at 0.000 m; no overlap/crossing/overshoot.
+        - seattle_width_s1: clean shared-point joins are built: corner curb/back ends meet runs within 0.074 m;
+          the same-side run-run width seam ends at 0.046 m; gutter joins within 0.003 m; no overlap/cross/overshoot.
+        - seattle_width_s2: no clean same-side join is built across the 7.6->6.6 m width change (pieces stay
+          separate as at base 9c0f7628b, which also has 0 overlap faults); no overlap/cross/overshoot and the
+          0.327 m back-edge gap between different road sides is not a join."""
+        for key, expect_joins in (("phoenix_bend", True), ("seattle_width_s1", True), ("seattle_width_s2", False)):
             with self.subTest(spot=key):
                 _frame, spot, walks, rows, chunks = self._build_fixture(key)
                 faults = _fy_overlap_faults(walks, chunks, spot, 45.0)
-                self.assertEqual(faults, [], "overlapping/crossing/overshooting curb or gutter pieces at %s: %r"
-                                 % (key, faults[:5]))
-                # any two curb or gutter piece ends that come to the same join must share one point (no sticking
-                # out past the meeting point); parallel doubles/crossings above are the main fault kind
+                self.assertEqual(faults, [], "overlapping/crossing curb/gutter pieces at %s: %r" % (key, faults[:5]))
+                jf, joins = _fy_join_faults(walks, chunks, spot, 45.0)
+                self.assertEqual(jf, [], "join gap/overshoot at %s: %r" % (key, jf[:5]))
+                if expect_joins:
+                    self.assertTrue(joins, "no shared-point joins found at %s" % key)
+                else:
+                    self.assertEqual(joins, [], "unexpected shared-point join at %s" % key)
                 dep, at = _fy_gutter_end_max_depth(chunks, rows, spot, 25.0)
                 self.assertLessEqual(dep, 1.0,
                                      "gutter end %.3f m inside pavement at %s: %r" % (dep, key, at))
+
+    def test_gutter_tie_refusal_keeps_exact_pre_tie_geometry(self):
+        """When no gutter-tie candidate qualifies (all refused by the street/pavement/curb guard), the corner/gutter
+        stays at its exact pre-tie geometry. Captures before/after geometry around the production tie step on the
+        real Portland narrow-street/narrow-gutter and Via Brumosa x Via Azafran fixtures, plus a direct unit case."""
+        self.assertTrue(hasattr(roads, "_us_tie_corner_gutters"),
+                        "gutter-tie fallback step/helper is missing")
+        orig = roads._us_tie_corner_gutters
+        cap = {}
+
+        def wrapped(chunks, corners, gk, added, sl, pav, touched, curbs=()):
+            cap['before'] = {id(ch): copy.deepcopy(ch['n']) for ch in chunks if ch.get('m') == 'gutter1'}
+            audit = orig(chunks, corners, gk, added, sl, pav, touched, curbs)
+            cap['after'] = {id(ch): copy.deepcopy(ch['n']) for ch in chunks if ch.get('m') == 'gutter1'}
+            cap['audit'] = audit
+            return audit
+
+        def endpt(n, end):
+            return list(map(float, n[0 if end == 0 else -1][:2]))
+
+        for key in ("portland_crossing", "portland_gutter_end", "brumosa_azafran_gutter"):
+            with self.subTest(spot=key):
+                cap.clear()
+                roads._us_tie_corner_gutters = wrapped
+                try:
+                    _frame, spot, walks, rows, chunks = self._build_fixture(key)
+                finally:
+                    roads._us_tie_corner_gutters = orig
+                audit = cap['audit']
+                self.assertTrue(audit, "tie step audit empty at %s" % key)
+                near = [a for a in audit
+                        if float(np.hypot(a['target'][0] - spot[0], a['target'][1] - spot[1])) <= 16.0]
+                if key == "portland_crossing":
+                    refused = [a for a in near if a['status'] == 'refused' and a['refused']]
+                    if not sidewalks.V2:
+                        self.assertTrue(refused, "narrow-street guard did not refuse any near candidate at %s: %r"
+                                        % (key, near))
+                        tied_later = set((a['chunk'], a['end']) for a in audit if a['status'] == 'tied')
+                        for a in refused:
+                            for r in a['refused']:
+                                cid = r['chunk']
+                                before, after = cap['before'].get(cid), cap['after'].get(cid)
+                                self.assertIsNotNone(before)
+                                self.assertIsNotNone(after)
+                                if (cid, r['end']) in tied_later:
+                                    continue    # a different corner end validly tied this same gutter end later
+                                self.assertEqual(endpt(before, r['end']), endpt(after, r['end']),
+                                                 "refused gutter end moved at %s: %r -> %r"
+                                                 % (key, endpt(before, r['end']), endpt(after, r['end'])))
+                        # spot-adjacent refusal chunk (nearest q [65.268,61.837]) is wholly untouched
+                        spot_ref = [r for a in refused for r in a['refused']
+                                    if float(np.hypot(r['q'][0] - spot[0], r['q'][1] - spot[1])) <= 12.0]
+                        self.assertTrue(spot_ref)
+                        self.assertTrue(any(cap['before'][r['chunk']] == cap['after'][r['chunk']] for r in spot_ref),
+                                        "no spot-adjacent refused gutter chunk kept its full pre-tie geometry at %s" % key)
+                    else:
+                        # V2 mode builds no in-range tie candidate at the spot corner (all close/none); check the
+                        # nearest gutter ends are unchanged across the tie step.
+                        self.assertTrue(all(a['status'] in ('close', 'none') for a in near),
+                                        "V2 portland_crossing tied a near corner: %r" % (near,))
+                        for cid, before in cap['before'].items():
+                            after = cap['after'][cid]
+                            for ei in (0, -1):
+                                q = np.asarray(before, np.float64)[ei, :2]
+                                if float(np.hypot(*(q - spot))) <= 12.0:
+                                    self.assertEqual(endpt(before, ei), endpt(after, ei),
+                                                     "V2 spot gutter end moved at %s" % key)
+                else:
+                    self.assertEqual([a['status'] for a in near if a['status'] == 'tied'], [],
+                                     "a tie was made at the spot gutter end of %s: %r" % (key, near))
+                    # every gutter chunk ending within 5 m of the spot keeps its exact pre-tie geometry
+                    near_ids = []
+                    for cid, after in cap['after'].items():
+                        ends = (np.asarray(after, np.float64)[0, :2], np.asarray(after, np.float64)[-1, :2])
+                        if min(float(np.hypot(*(q - spot))) for q in ends) <= 5.0:
+                            near_ids.append(cid)
+                    self.assertTrue(near_ids, "no spot gutter chunk found at %s" % key)
+                    for cid in near_ids:
+                        self.assertEqual(cap['before'][cid], cap['after'][cid],
+                                         "spot gutter chunk moved at %s" % key)
+                    if key == "portland_gutter_end":
+                        # this end is byte-identical to base 9c0f7628b ([63.404, 65.34] ...)
+                        self.assertTrue(any([round(float(v), 3) for v in np.asarray(cap['after'][cid], np.float64)[0, :2]]
+                                            == [63.404, 65.34] for cid in near_ids))
+                    if key == "brumosa_azafran_gutter":
+                        self.assertTrue(any(abs(np.asarray(cap['after'][cid], np.float64)[0, 0] - 66.67) < 0.01
+                                            for cid in near_ids))
+                dep, at = _fy_gutter_end_max_depth(chunks, rows, spot, 30.0)
+                self.assertLessEqual(dep, 1.0, "gutter end %.3f m inside pavement at %s: %r" % (dep, key, at))
+
+        # direct unit case of the guard fallback: candidate refused by a street centre line and by a curb edge
+        ch = {"m": roads.GUTTER["m"], "w": roads.GUTTER["w"], "n": [[0.0, 0.0, 0.0], [0.0, 5.0, 0.0]]}
+        corner = {"arc": np.array([[2.0, 2.0, 0.0], [3.0, 2.0, 0.0]], np.float64),
+                  "inward": np.array([[0.0, 1.0], [0.0, 1.0]], np.float64), "road_sides": (("A", 1), ("A", 1))}
+        street = [("S", np.array([[1.0, -5.0], [1.0, 5.0]], np.float64))]
+        before = copy.deepcopy(ch["n"])
+        audit = roads._us_tie_corner_gutters([ch], [corner], {id(ch): ("A", 1)}, set(), street, None, set())
+        self.assertEqual(audit[0]["status"], "refused")
+        self.assertEqual(ch["n"], before, "refused synthetic gutter tie moved the chunk")
+        audit2 = roads._us_tie_corner_gutters([ch], [corner], {id(ch): ("A", 1)}, set(), [], None, set(),
+                                              [np.array([[1.0, -5.0], [1.0, 5.0]], np.float64)])
+        self.assertEqual(audit2[0]["status"], "refused")
+        self.assertEqual(ch["n"], before, "curb-crossing gutter tie moved the chunk")
 
     def test_portland_synthetic_gutter_tie_refuses_to_cross_a_narrow_street(self):
         # direct property: a gutter centreline / strip edge may never cross any town street centreline

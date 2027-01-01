@@ -1424,8 +1424,10 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
     unself-intersected (the loop dropped at its crossing) so it stays out of the road. Every US join/move step
     that touches a curb, sidewalk or gutter edge now also checks the street-centre-line invariant, including
     sidewalk backs and both gutter-strip edges: the corner-gutter tie and the across-node gutter connector
-    refuse a segment that would cross or touch any paved street centre line (or put its strip edges more than
-    1 m into pavement), leaving the gutter ending as on the base; bend joins whose offset lines cross inside
+    refuse a segment that would cross or touch any paved street centre line, any curb/back edge, or put its
+    strip edges more than 1 m into pavement, leaving the gutter ending exactly at its pre-tie/base geometry
+    (tested by capturing before/after tie-step endpoints on the Portland narrow-street/gutter-end and Via
+    Brumosa x Via Azafran fixtures); bend joins whose offset lines cross inside
     both runs (which would overshoot and cross after extension) and same-state width steps above 0.75 m are
     refused; run/gutter extensions check street crossings and refuse an extension that would overlap another
     piece of the same line; corner snapping rolls back any new street crossing; and a US-only cleanup trims
@@ -1437,7 +1439,15 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
     paths (`surface.paint_roads` / `corner_pads` / `road_mask`, `paintlist`) pass the tile's country down
     so the same curb-return fill polygons are painted into the ground when `ROADS_IN_GROUND=1` (non-US
     tiles keep the legacy pads). Non-US output is unchanged (AU keeps its first branch, 0.10 m height and
-    gravel-edge suppression).
+    gravel-edge suppression). The real-fixture tests compare curb/back edges against gutter centreline and
+    both strip edges, check same-corner and corner-corner pairs (only a piece with itself is skipped),
+    assert shared-point/no-overshoot joins at the Phoenix bend and Seattle width changes (Seattle s2 keeps
+    no width-change join and stays base-like clean), and pin the two pre-existing base 9c0f7628b overlaps
+    at Portland-mid as the non-worse reference (head has none and introduces no new one). `tools/us_curbs_counts.py`
+    reports city-wide residual totals separately from reported-spot zeros, can compare a base JSON
+    (`--compare-base-json`), and records live-OSM provenance (file, bbox, fetch UTC, bytes, sha256;
+    `tools/us_curbs_live_osm_provenance.json` records the hashes/bboxes for refetching since XML is not
+    committed).
   - **Curb returns.** Between neighbouring branches with sidewalks meeting at 35-150 degrees, a
     5 m radius arc tangent to both curb lines. Sidewalks and gutters are cut exactly at the tangent
     points (a cross-section square to the road, interpolated, uncapped). A corner piece

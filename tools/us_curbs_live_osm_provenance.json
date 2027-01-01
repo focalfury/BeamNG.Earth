@@ -1,0 +1,55 @@
+{
+ "generated_utc": "2027-01-01T11:07:26Z",
+ "note": "The live OSM API map XML files used for the MYE-231 counts are not committed (about 8.9 MB total). Refetch each from the exact URL below; the sha256/bytes are the fetched files used for the reported counts on 2027-01-01. OSM is live data, so a later fetch may return newer way versions.",
+ "overture_release": "2026-11-18.0",
+ "osm_tags_build": "2026-12-27T22:36:48Z",
+ "files": {
+  "portland_osm.xml": {
+   "bbox": "-122.6792,45.5224,-122.6734,45.5280",
+   "url": "https://api.openstreetmap.org/api/0.6/map?bbox=-122.6792,45.5224,-122.6734,45.5280",
+   "fetched_utc": "2027-01-01T11:07:22Z",
+   "bytes": 2437391,
+   "sha256": "d427cd55be15e78896fb1b7737488c0bacf744838618570dbbcbe14e4a9eadb6",
+   "ways_in_bbox": 853
+  },
+  "seattle_osm.xml": {
+   "bbox": "-122.3226,47.6543,-122.3158,47.6582",
+   "url": "https://api.openstreetmap.org/api/0.6/map?bbox=-122.3226,47.6543,-122.3158,47.6582",
+   "fetched_utc": "2027-01-01T11:07:23Z",
+   "bytes": 1957521,
+   "sha256": "9c3389c0397ffa0ff045f6815b22f853f909559195bd3602674fd1b81e5aafb2",
+   "ways_in_bbox": 855
+  },
+  "phoenix_osm.xml": {
+   "bbox": "-112.1045,33.4965,-112.0995,33.4992",
+   "url": "https://api.openstreetmap.org/api/0.6/map?bbox=-112.1045,33.4965,-112.0995,33.4992",
+   "fetched_utc": "2027-01-01T11:07:24Z",
+   "bytes": 402761,
+   "sha256": "86acba7aa62634eeba59dee5c0035d9b3bbb9fd6b748a9e7ebe3ce7c463c097c",
+   "ways_in_bbox": 154
+  },
+  "yorba_osm.xml": {
+   "bbox": "-117.778,33.882,-117.770,33.891",
+   "url": "https://api.openstreetmap.org/api/0.6/map?bbox=-117.778,33.882,-117.770,33.891",
+   "fetched_utc": "2027-01-01T11:07:25Z",
+   "bytes": 1925514,
+   "sha256": "690e3061996462bef9d1556b90fbda5a593e69ecb1504529d8607189e8abd04d",
+   "ways_in_bbox": 818
+  },
+  "naper_osm.xml": {
+   "bbox": "-88.155,41.744,-88.140,41.753",
+   "url": "https://api.openstreetmap.org/api/0.6/map?bbox=-88.155,41.744,-88.140,41.753",
+   "fetched_utc": "2027-01-01T11:07:26Z",
+   "bytes": 2160082,
+   "sha256": "33d6858dce30928b29286f349e1d930ae958954ca257720e7997ec1d8a700fab",
+   "ways_in_bbox": 1186
+  }
+ },
+ "refetch_example": "curl -A 'BeamNG.Earth us_curbs_counts (MYE-231)' -o portland_osm.xml 'https://api.openstreetmap.org/api/0.6/map?bbox=-122.6792,45.5224,-122.6734,45.5280' && sha256sum portland_osm.xml",
+ "counts_commands": {
+  "head_live": "../.venv/bin/python tools/us_curbs_counts.py --code . --cache work/cache --json work/counts_head_<city>.json --only <city> --live-tags --live-osm-xml work/live/<city>_osm.xml --live-osm-bbox=<bbox> --live-osm-fetched-utc <utc>",
+  "base_live": "../.venv/bin/python tools/us_curbs_counts.py --code base --cache work/cache --json work/counts_base_<city>.json --only <city> --offline --live-tags --live-osm-xml work/live/<city>_osm.xml --live-osm-bbox=<bbox> --live-osm-fetched-utc <utc>",
+  "head_nolive": "../.venv/bin/python tools/us_curbs_counts.py --code . --cache work/cache --json work/counts_head_<city>_nolive.json --only <city> --offline",
+  "compare": "../.venv/bin/python tools/us_curbs_counts.py ... --compare-base-json work/counts_base_<city>_nolive.json"
+ }
+}
