@@ -1432,7 +1432,15 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
     refused; run/gutter extensions check street crossings and refuse an extension that would overlap another
     piece of the same line; corner snapping rolls back any new street crossing; and a US-only cleanup trims
     crossing or parallel-double (<= 0.35 m over >= 2 m) curb/back runs and gutter pieces to one shared point
-    (or drops a duplicate copy entirely). Real fixtures cover Portland's narrow-street gutters and gutter
+    (or drops a duplicate copy entirely). Round 8 (MYE-233) bounds that cleanup: a run trim may cut at most
+    5 m (otherwise both pieces are left as on the base), gutter cleanup runs until nothing changes (high safety
+    cap instead of 8 repairs), and `_us_edge_crossing`, `_us_edge_double` and `_us_poly_crosses_any` test
+    bounding boxes first (exact same output, much less CPU when pieces are far apart). Only our `outer_bends`
+    corners are dropped for >1 m pavement intrusion; base-drawn corners stay (the base's own 1.01/1.42 m
+    corner at Village Center Dr remains, "not deeper than the base"), with a base corner's corner gutter
+    skipped when its strip would newly exceed 1 m. US medians use the base's rule again (no slab cut), so
+    base-drawn median ends are kept. Tests pin base-drawn corners, median runs and straight sidewalk pieces
+    as never missing or deeper than the base. Real fixtures cover Portland's narrow-street gutters and gutter
     ends, Via Brumosa x Via Azafran's gutter end, the Phoenix bend and both Seattle width-change spots, and
     `tools/us_curbs_counts.py` counts Portland, Seattle, Phoenix and Village Center Dr (base vs head, with
     all-edge centre-line crossings, overlap faults, no-curb sides and gutter-at-spot depth). The ground-paint and road-mask corner-fill

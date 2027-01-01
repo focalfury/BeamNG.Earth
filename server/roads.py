@@ -18588,15 +18588,41 @@ def _us_seg_hits_polyline(a, b, xy):
 
 
 def _us_seg_crosses_any(a, b, road_lines):
+    ax, ay = float(a[0]), float(a[1])
+    bx, by = float(b[0]), float(b[1])
+    x0, x1 = (ax, bx) if ax <= bx else (bx, ax)
+    y0, y1 = (ay, by) if ay <= by else (by, ay)
     for _fid, xy in road_lines:
-        if _us_seg_hits_polyline(a, b, xy):
+        p = np.asarray(xy, np.float64)
+        if len(p) < 2:
+            continue
+        px0, py0 = float(p[:, 0].min()), float(p[:, 1].min())
+        px1, py1 = float(p[:, 0].max()), float(p[:, 1].max())
+        if x1 < px0 or px1 < x0 or y1 < py0 or py1 < y0:
+            continue
+        if _us_seg_hits_polyline(a, b, p):
             return True
     return False
 
 
 def _us_poly_crosses_any(xy, road_lines):
     arr = np.asarray(xy, np.float64)[:, :2]
-    return any(_us_seg_crosses_any(arr[k], arr[k + 1], road_lines) for k in range(len(arr) - 1))
+    if len(arr) < 2 or not road_lines:
+        return False
+    ax0, ay0 = float(arr[:, 0].min()), float(arr[:, 1].min())
+    ax1, ay1 = float(arr[:, 0].max()), float(arr[:, 1].max())
+    for _fid, rxy in road_lines:
+        p = np.asarray(rxy, np.float64)[:, :2]
+        if len(p) < 2:
+            continue
+        px0, py0 = float(p[:, 0].min()), float(p[:, 1].min())
+        px1, py1 = float(p[:, 0].max()), float(p[:, 1].max())
+        if ax1 < px0 or px1 < ax0 or ay1 < py0 or py1 < ay0:
+            continue
+        for k in range(len(arr) - 1):
+            if _us_seg_hits_polyline(arr[k], arr[k + 1], p):
+                return True
+    return False
 
 
 def _us_corner_crosses_streets(corner, road_lines):
@@ -19217,6 +19243,9 @@ def _us_edge_crossing(a, b):
     b = np.asarray(b, np.float64)[:, :2]
     if len(a) < 2 or len(b) < 2:
         return None
+    if (float(a[:, 0].max()) < float(b[:, 0].min()) or float(b[:, 0].max()) < float(a[:, 0].min()) or
+            float(a[:, 1].max()) < float(b[:, 1].min()) or float(b[:, 1].max()) < float(a[:, 1].min())):
+        return None
     ca, cb = _us_arclens(a), _us_arclens(b)
     for i in range(len(a) - 1):
         p, p2 = a[i], a[i + 1]
@@ -19241,6 +19270,12 @@ def _us_edge_double(a, b, tol=0.35, min_run=2.0, step=0.25):
     a = np.asarray(a, np.float64)[:, :2]
     b = np.asarray(b, np.float64)[:, :2]
     if len(a) < 2 or len(b) < 2:
+        return None
+    dx = max(0.0, float(b[:, 0].min()) - float(a[:, 0].max()),
+             float(a[:, 0].min()) - float(b[:, 0].max()))
+    dy = max(0.0, float(b[:, 1].min()) - float(a[:, 1].max()),
+             float(a[:, 1].min()) - float(b[:, 1].max()))
+    if dx > tol or dy > tol:
         return None
     ca, cb = _us_arclens(a), _us_arclens(b)
     if ca[-1] <= 1e-6 or cb[-1] <= 1e-6:
@@ -19314,6 +19349,8 @@ def _us_trim_run_to(rn, edge_i, s):
     X = _us_station_at(edge, cum_e, s)
     cum_p = _us_arclens(pts)
     sp, _d = _us_proj_station(pts, cum_p, X)
+    if min(sp, cum_p[-1] - sp) > 5.0:
+        return False
     trimmed = _us_trim_array(pts, sp)
     if trimmed is None:
         return False
@@ -19462,7 +19499,7 @@ def _us_cleanup_runs(runs, us_town, corners=()):
 
 def _us_cleanup_gutters(chunks):
     """US gutter pieces: trim crossing or parallel-double centreline ends to one shared point."""
-    for _pass in range(8):
+    for _pass in range(4096):
         changed = False
         items = [ch for ch in chunks if ch.get("m") == GUTTER["m"] and len(ch.get("n", ())) >= 2]
         info = []
@@ -20696,8 +20733,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                     if look.get("kerb_only"):
                         cuts = cuts + kerb_cuts.get((fid, side), [])
                     for cpiece, (j0, j1) in junctions.apply_cuts(piece, cuts):
-                        slab = None if detached or (look.get("median") and line_country != "US") else \
-                            (w / 2, curb_blockers if look.get("median") else slab_blockers)
+                        slab = None if detached or look.get("median") else (w / 2, slab_blockers)
                         pieces = (densify(simplify(r0)) for r0 in cut_outside(
                             cpiece, wb, 0.5, slab=slab))
                         for run in (pieces if detached else (r for p in pieces for r in _on_level(frame, elev, p))):
@@ -20796,14 +20832,27 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                              [(str(fid), np.asarray(pts, np.float64)[:, :2]) for fid, _sp, pts, _l in roads
                               if len(pts) >= 2], pavement=us_pavement)
         if line_country == "US" and us_pavement is not None:
-            bad_ids = {id(w["corner"]) for w in walks
-                       if "corner" in w and _us_corner_intrudes(w["corner"], us_pavement)}
+            bad_ids = {id(b["corner"]) for b in outer_bends
+                       if b.get("corner") is not None and _us_corner_intrudes(b["corner"], us_pavement)}
             if bad_ids:
                 walks[:] = [w for w in walks if "corner" not in w or id(w["corner"]) not in bad_ids]
                 us_gutter_corners[:] = [c for c in us_gutter_corners if id(c) not in bad_ids]
                 outer_bends[:] = [b for b in outer_bends
                                   if b.get("corner") is None or id(b["corner"]) not in bad_ids]
                 return_corners[:] = [c for c in return_corners if id(c) not in bad_ids]
+            if us_gutter_corners:
+                keep_gutters = []
+                for c in us_gutter_corners:
+                    arc = np.asarray(c["arc"], np.float64)
+                    inward = np.asarray(c["inward"], np.float64)
+                    if len(arc) < 2 or len(inward) != len(arc):
+                        continue
+                    line = arc.copy()
+                    line[:, :2] = arc[:, :2] - inward[:, :2] * (GUTTER["w"] / 2.0)
+                    if _us_gutter_strip_intrudes(line, us_pavement):
+                        continue
+                    keep_gutters.append(c)
+                us_gutter_corners[:] = keep_gutters
         if line_country == "US" and us_states:
             _us_cleanup_runs(runs_near, us_town, [w["corner"] for w in walks if "corner" in w])
         runs_near = join_walk_ends(runs_near, list(walk_cuts) + rail_cuts + circle_cuts  # (a cut's gap stays open: a driveway, a railway)

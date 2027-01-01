@@ -1564,9 +1564,16 @@ class UsPavementIntrusionTest(unittest.TestCase):
     def _test_build():
         return UsCenterlineCrossingTest("test_real_tile_fixtures_no_curb_or_gutter_crosses_a_town_street_centreline")
 
+    # Base 9c0f7628b already has its own corner 1.0105 m deep at the Village Center spot and 1.4174 m full tile
+    # (40 sampled points >1 m); Dan's rule is that place stays as the base has it ("not deeper than the base").
+    BASE_VC_SPOT_DEPTH = 1.0104683738599816
+    BASE_VC_MAX_DEPTH = 1.4173685637430333
+    BASE_VC_OVER_COUNT = 40
+    BASE_PASO_MAX_DEPTH = 0.7943679384804838
+
     def test_real_tile_fixtures_no_curb_gutter_or_sidewalk_edge_more_than_1m_inside_pavement(self):
         for key in ("via_marwah", "75th", "tupelo", "buckeye", "paso_el_cid", "azafran_belleza",
-                    "brumosa_azafran", "brumosa_delpalmar", "camino_ventosa", "village_center"):
+                    "brumosa_azafran", "brumosa_delpalmar", "camino_ventosa"):
             with self.subTest(spot=key):
                 _frame, _spot, walks, rows, chunks, row_ws = self._fixture(key, with_widths=True)
                 scan = _fy_pavement_scan(walks, chunks, rows, row_ws=row_ws)
@@ -1579,17 +1586,27 @@ class UsPavementIntrusionTest(unittest.TestCase):
                 self.assertEqual(scan["bad"], [],
                                  "curb/gutter/sidewalk edge >1 m inside a street carriageway at %s: %r"
                                  % (key, scan["bad"][:5]))
+        with self.subTest(spot="village_center"):
+            _frame, _spot, walks, rows, chunks, row_ws = self._fixture("village_center", with_widths=True)
+            scan = _fy_pavement_scan(walks, chunks, rows, row_ws=row_ws)
+            self.assertLessEqual(scan["max_exact"], self.BASE_VC_MAX_DEPTH + 1e-6,
+                                 "Village Center Dr full-tile exact max pavement depth %.4f m is deeper than base "
+                                 "%.4f: %r" % (scan["max_exact"], self.BASE_VC_MAX_DEPTH, scan["bad"][:5]))
+            self.assertLessEqual(scan["count_over"], self.BASE_VC_OVER_COUNT,
+                                 "Village Center Dr has more >1 m pavement points than base (%d): %r"
+                                 % (self.BASE_VC_OVER_COUNT, scan["bad"][:5]))
 
     def test_village_center_drive_exact_point_no_pavement_intrusion(self):
         frame, _spot, walks, rows, chunks, row_ws = self._fixture("village_center", with_widths=True)
         scan = _fy_pavement_scan(walks, chunks, rows, row_ws=row_ws)
         sx, sy, _z = frame.geodetic_to_enu(33.889539, -117.776904, 0.0)
         near, at = _fy_near_max(walks, chunks, scan["pav"], (float(sx), float(sy)))
-        self.assertLessEqual(near, 1.0,
-                             "pavement intrusion %.4f m at 33.889539,-117.776904: %r" % (near, at))
-        self.assertLessEqual(scan["max_exact"], 1.0,
-                             "Village Center Dr full-tile exact max pavement depth %.4f m > 1.0: %r"
-                             % (scan["max_exact"], scan["bad"][:5]))
+        self.assertLessEqual(near, self.BASE_VC_SPOT_DEPTH + 1e-6,
+                             "pavement intrusion %.4f m at 33.889539,-117.776904 deeper than base %.4f: %r"
+                             % (near, self.BASE_VC_SPOT_DEPTH, at))
+        self.assertLessEqual(scan["max_exact"], self.BASE_VC_MAX_DEPTH + 1e-6,
+                             "Village Center Dr full-tile exact max pavement depth %.4f m deeper than base %.4f: %r"
+                             % (scan["max_exact"], self.BASE_VC_MAX_DEPTH, scan["bad"][:5]))
 
     def test_real_brumosa_azafran_transition_no_pavement_intrusion(self):
         _frame, _spot, walks, rows, chunks, row_ws = self._fixture("brumosa_azafran", with_widths=True)
@@ -1687,6 +1704,188 @@ class UsPavementIntrusionTest(unittest.TestCase):
                          % (bad[:5],))
         cross = _fy_curb_crossings(walks, chunks)
         self.assertEqual(cross, [], "curb lines cross each other at the split street: %r" % (cross[:5],))
+
+
+class UsBasePieceKeptTest(unittest.TestCase):
+    """MYE-233 (MYE-206 round 8): pieces the base draws are never missing or deeper than the base after cleanup.
+
+    1. Base-drawn junctions/corners survive (only our outer_bends corners may be dropped) and base depth is never
+       increased (base corners at Village Center 1.0105/1.4174 m and Paso El Cid 0.7944 m).
+    2. Base-drawn median runs keep their full base ends (US medians use the base rule again; parent 217baefda cut
+       Village Center fx26/fx32 from 141.3/142.4 m to 93.6/96.4 m and Paso fx05/fx09 from 82.0/78.0 to 79.2/74.0).
+    3. A cleanup trim cuts at most 5 m, otherwise both pieces stay as base drew them (a long straight street piece
+       is never shortened by more)."""
+
+    BASE_CORNERS = {
+        "village_center": (
+            (3, 32.0, 196.64), (3, 20.88, 199.1), (13, 115.33, 138.26), (13, 115.29, 159.96),
+            (13, 144.55, 137.9), (13, 144.68, 159.01), (2, 192.11, 142.54), (7, 197.82, 153.41),
+            (7, 186.48, 152.92)),
+        "paso_el_cid": (
+            (7, 90.33, 50.3), (7, 102.31, 54.81), (5, 124.54, 135.64), (5, 143.68, 141.03),
+            (10, 138.75, 155.47), (10, 119.46, 145.85), (10, 129.66, 120.18), (9, 146.89, 129.03),
+            (5, 144.25, 139.58), (5, 125.17, 133.9), (6, 141.26, 116.76), (5, 165.02, 79.89),
+            (3, 153.01, 87.83)),
+    }
+    BASE_CORNERS_V2 = {
+        "village_center": (
+            (7, 20.78, 198.98), (19, 115.03, 137.97), (19, 114.98, 160.26), (18, 145.05, 137.83),
+            (18, 144.74, 159.51), (2, 192.45, 142.55), (16, 198.4, 154.47), (19, 184.72, 154.58)),
+        "paso_el_cid": (
+            (14, 90.27, 49.3), (15, 103.38, 54.37), (9, 124.36, 135.26), (5, 143.47, 141.13),
+            (18, 139.16, 156.19), (18, 118.65, 146.32), (19, 128.86, 119.51), (16, 147.63, 128.99),
+            (5, 144.13, 139.34), (9, 124.83, 134.06), (8, 141.35, 116.79), (11, 164.94, 79.44)),
+    }
+    BASE_MEDIAN_RUNS = {
+        "village_center": {
+            ("fx22", 1): [(98.078, (130.504, 157.925), (130.64, 256.0))],
+            ("fx25", 1): [(97.9954, (128.887, 256.0), (129.685, 158.008))],
+            ("fx26", 1): [(141.3124, (111.677, 0.0), (129.627, 139.6))],
+            ("fx32", 1): [(142.439, (130.386, 139.359), (105.566, 0.0))],
+        },
+        "paso_el_cid": {
+            ("fx04", 1): [(43.2529, (83.545, 117.325), (123.824, 133.086))],
+            ("fx05", 1): [(82.0345, (7.218, 87.211), (83.249, 117.946))],
+            ("fx07", 1): [(3.0031, (133.34, 136.123), (136.15, 137.183)),
+                          (118.4143, (145.561, 140.683), (256.0, 183.365))],
+            ("fx09", 1): [(77.979, (256.0, 185.936), (183.434, 157.483))],
+        },
+    }
+
+    @staticmethod
+    def _build(key, with_widths=False):
+        return UsCenterlineCrossingTest(
+            "test_real_tile_fixtures_no_curb_or_gutter_crosses_a_town_street_centreline"
+        )._build_fixture(key, with_widths=with_widths)
+
+    @staticmethod
+    def _run_len(p):
+        p = np.asarray(p, np.float64)[:, :2]
+        return float(sum(float(np.hypot(*(p[i + 1] - p[i]))) for i in range(len(p) - 1)))
+
+    def test_base_drawn_corners_never_missing_or_deeper_than_base(self):
+        for key, base_max in (("village_center", UsPavementIntrusionTest.BASE_VC_MAX_DEPTH),
+                              ("paso_el_cid", UsPavementIntrusionTest.BASE_PASO_MAX_DEPTH)):
+            with self.subTest(spot=key):
+                _frame, _spot, walks, rows, chunks, row_ws = self._build(key, with_widths=True)
+                scan = _fy_pavement_scan(walks, chunks, rows, row_ws=row_ws)
+                self.assertLessEqual(scan["max_exact"], base_max + 1e-6,
+                                     "base depth %.4f m exceeded at %s by %.4f m: %r"
+                                     % (base_max, key, scan["max_exact"], scan["bad"][:5]))
+                head_corners = []
+                for w in walks:
+                    if "corner" in w:
+                        arc = np.asarray(w["corner"]["arc"], np.float64)
+                        mid = arc[len(arc) // 2, :2]
+                        head_corners.append((len(arc), float(mid[0]), float(mid[1])))
+                expected = self.BASE_CORNERS_V2[key] if sidewalks.V2 else self.BASE_CORNERS[key]
+                for n, mx, my in expected:
+                    self.assertTrue(
+                        any(n2 == n and float(np.hypot(mx - x2, my - y2)) <= 0.6 for n2, x2, y2 in head_corners),
+                        "base-drawn corner missing at %s (arc points %d, mid %.2f,%.2f): head %r"
+                        % (key, n, mx, my, head_corners))
+
+    def test_base_drawn_median_ends_never_missing(self):
+        for key, expected in self.BASE_MEDIAN_RUNS.items():
+            with self.subTest(spot=key):
+                _frame, _spot, walks, rows, chunks = self._build(key)
+                got = {}
+                for w in walks:
+                    if "pts" in w and w.get("median"):
+                        p = np.asarray(w["pts"], np.float64)
+                        got.setdefault((str(w.get("fid")), int(w["side"])), []).append(
+                            (self._run_len(p), tuple(float(v) for v in p[0, :2]),
+                             tuple(float(v) for v in p[-1, :2])))
+                if sidewalks.V2 and key == "paso_el_cid":
+                    expected = dict(expected)
+                    expected[("fx04", 1)] = [(42.3029, (83.545, 117.325), (122.94, 132.738))]
+                    expected[("fx07", 1)] = [(3.0031, (133.34, 136.123), (136.15, 137.183)),
+                                             (119.0586, (144.957, 140.46), (256.0, 183.365))]
+                for rk, runs in expected.items():
+                    head_runs = got.get(rk, [])
+                    for L, e0, e1 in runs:
+                        self.assertTrue(
+                            any(abs(L2 - L) <= 0.05 and float(np.hypot(*(np.array(q0) - e0))) <= 0.05
+                                and float(np.hypot(*(np.array(q1) - e1))) <= 0.05
+                                for L2, q0, q1 in head_runs),
+                            "base-drawn median end missing at %s %r: base length %.4f ends %r -> %r; head %r"
+                            % (key, rk, L, e0, e1, head_runs))
+
+    def _synthetic_angle_build(self):
+        from test_roads import FRAME, features, flat
+        ang = float(np.radians(3.0))
+        feat = features(
+            [[(10, 60), (210, 60), (210, 60)],
+             [(10, 60), (10 + 200 * float(np.cos(ang)), 60 + 200 * float(np.sin(ang)))]],
+            ["residential", "residential"], surfaces=[(0, "asphalt"), (1, "asphalt")],
+            widths=[(0, 13.0), (1, 8.0)])
+        feat.attrs["osm_sidewalk"] = np.array(["both", "both"], object)
+        for k in ("osm_sidewalk_left", "osm_sidewalk_right", "osm_sidewalk_both"):
+            feat.attrs[k] = np.array(["", ""], object)
+        urban = lambda la, lo: np.ones(np.shape(la), bool)  # noqa: E731
+        walks, rows = [], []
+        chunks = roads.build_tile(FRAME, 0, 0, [feat], flat, urban, walks=walks, roads_out=rows,
+                                  country="US", left_hand=False)
+        return FRAME, walks, rows, chunks
+
+    def test_base_drawn_sidewalk_pieces_never_cut_more_than_5m(self):
+        # Two straight streets meet at 3 deg with widths 13 and 8 m: their same-side sidewalk curb edges cross
+        # ~15-26 m from the shared junction. Base draws both full sidewalk runs; parent 217baefda trimmed id000
+        # side 1 from 201.4164 m to 154.5279 m and id001 side 1 from 127.8494 m to 82.4079 m. With the <=5 m limit
+        # both pieces stay exactly as base drew them.
+        _frame, walks, _rows, _chunks = self._synthetic_angle_build()
+        got = {}
+        for w in walks:
+            if "pts" in w and w.get("w", 0) >= 1.0 and not w.get("corner"):
+                p = np.asarray(w["pts"], np.float64)
+                got.setdefault((str(w.get("fid")), int(w["side"])), []).append(
+                    (self._run_len(p), tuple(p[0, :2]), tuple(p[-1, :2])))
+        for key, L, e0, e1 in (
+                (("id000", 1), 201.4164, (10.013, 67.589), (210.28, 74.342)),
+                (("id001", 1), 127.8494, (82.056, 68.857), (209.731, 75.524))):
+            self.assertIn(key, got, "base-drawn sidewalk run %r missing: %r" % (key, sorted(got)))
+            L2, q0, q1 = max(got[key], key=lambda run: run[0])
+            self.assertLessEqual(abs(L2 - L), 0.05,
+                                 "base-drawn sidewalk run %r shortened by %.3f m (head %.4f vs base %.4f)"
+                                 % (key, L - L2, L2, L))
+            self.assertLessEqual(float(np.hypot(*(np.array(q0) - e0))), 0.05,
+                                 "base-drawn sidewalk run %r start moved: %r vs %r" % (key, q0, e0))
+            self.assertLessEqual(float(np.hypot(*(np.array(q1) - e1))), 0.05,
+                                 "base-drawn sidewalk run %r end moved: %r vs %r" % (key, q1, e1))
+
+    def test_trim_run_refuses_cut_over_5m_and_allows_up_to_5m(self):
+        fn = getattr(roads, "_us_trim_run_to", None)
+        if fn is None:
+            self.skipTest("cleanup helper not present in the pinned base")
+        rn = {"pts": np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]], np.float64), "side": 1, "w": 2.5}
+        before = np.array(rn["pts"], np.float64, copy=True)
+        self.assertFalse(fn(rn, 0, 6.0), "a trim cutting 6 m from a run must be refused")
+        self.assertTrue(np.array_equal(rn["pts"], before), "a refused trim must leave the run exactly unchanged")
+        self.assertTrue(fn(rn, 0, 15.0), "a trim cutting exactly 5 m must be allowed")
+        self.assertAlmostEqual(self._run_len(rn["pts"]), 15.0, places=3)
+
+    def test_cleanup_gutters_runs_until_converged(self):
+        fn = getattr(roads, "_us_cleanup_gutters", None)
+        if fn is None:
+            self.skipTest("gutter cleanup helper not present in the pinned base")
+        # 10 far-apart crossing gutter pairs: each pass fixes one; the old 8-pass cap left the last 2 crossings.
+        chunks = []
+        for k in range(10):
+            x = 200.0 * k
+            chunks.append({"m": roads.GUTTER["m"], "w": roads.GUTTER["w"],
+                           "n": [[x, 0.0, 0.0], [x + 10.0, 0.0, 0.0]]})
+            chunks.append({"m": roads.GUTTER["m"], "w": roads.GUTTER["w"],
+                           "n": [[x + 1.0, -1.0, 0.0], [x + 1.0, 1.0, 0.0]]})
+        fn(chunks)
+        self.assertEqual(len(chunks), 20, "converged gutter cleanup dropped a piece: %d" % len(chunks))
+        left = []
+        for i in range(len(chunks)):
+            a = np.asarray(chunks[i]["n"], np.float64)[:, :2]
+            for j in range(i + 1, len(chunks)):
+                b = np.asarray(chunks[j]["n"], np.float64)[:, :2]
+                if roads._us_edge_crossing(a, b) is not None:
+                    left.append((i, j))
+        self.assertEqual(left, [], "gutter cleanup stopped before convergence; crossings remain: %r" % (left,))
 
 
 if __name__ == "__main__":
