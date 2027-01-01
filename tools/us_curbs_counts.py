@@ -124,9 +124,21 @@ def tile_keys(frame, tx, ty, margin=0):
     return roads.cells_of_tile(frame, tx, ty, roads.OVERLAP + margin)
 
 CITIES = [
-    ('yorba-linda', 33.8850, -117.7735, [(-1, 0), (0, 0), (-1, 1), (0, 1), (-1, 2), (0, 2)]),
+    ('yorba-linda', 33.8850, -117.7735, [(-1, -1), (0, -1), (-1, 0), (0, 0), (-1, 1), (0, 1), (-1, 2), (0, 2)]),
     ('naperville', 41.762917, -88.144418, [(-1, 0), (0, 0), (-1, 1), (0, 1)]),
     ('naperville-modaff', 41.74875, -88.14774, [(-1, -1), (0, -1), (-1, 0), (0, 0), (-1, 1), (0, 1)]),
+]
+
+PAVE_CLASSES = {"residential", "living_street", "unclassified", "tertiary", "secondary", "primary", "trunk"}
+
+# MYE-225 reported pavement-intrusion / double-curb / bend spots for the per-spot counts.
+ROUND4_SPOTS = [
+    ('Paseo de Las Palomas at Avenida El Cid / Via Azafran A', 33.88292, -117.77446),
+    ('Paseo de Las Palomas at Avenida El Cid / Via Azafran B', 33.88309, -117.77432),
+    ('Via Azafran at Via Belleza', 33.88475, -117.77432),
+    ('Via Brumosa at Via Azafran (west side)', 33.885452, -117.774387),
+    ('Via Brumosa at Via Del Palmar', 33.887897, -117.773737),
+    ('Camino De Los Cantos at Via Ventosa', 33.889437, -117.772678),
 ]
 
 # Dan's reported curb-across-roadway spots (MYE-221), for the per-spot regression count.
@@ -248,6 +260,198 @@ def count_centerline_crossings(frame, walks_all, chunks_all, rows_all, in_scope_
         spots.append({'name': name, 'lat': sla, 'lon': slo, 'crossings_within_30m': len(near)})
     return {'centerline_crossings': len(events), 'centerline_crossing_events': events,
             'reported_spot_crossings': spots}
+
+
+
+def _row_taper_widths(frame, rows_all, surf):
+    """{fid: tapered width array or None} for every row: the same road_tapers/taper_widths build_tile uses, so
+    the pavement check uses the road's actual drawn half width at each point (lane/joint tapers included)."""
+    out = {}
+    for _tx, _ty, _box, rows, cells in rows_all:
+        feat_of = {}
+        for f in cells:
+            if f is None:
+                continue
+            try:
+                cols = f.ids.tolist()
+            except Exception:
+                continue
+            for i, fid in enumerate(cols):
+                feat_of.setdefault(str(fid), (f, i))
+        tapers = {}
+        for fid, sp, pts, _lon in rows:
+            k = str(fid)
+            if k in out:
+                continue
+            ws = None
+            fi = feat_of.get(k)
+            if fi is not None:
+                f, i = fi
+                try:
+                    if id(f) not in tapers:
+                        tapers[id(f)] = roads.road_tapers(f, surf.urban, None, False)
+                    tp = tapers[id(f)][i]
+                    tla, tlo, _z = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+                    ws = roads.taper_widths(float(sp.width), tp, tlo, tla)
+                except Exception:
+                    ws = None
+            out[k] = ws
+    return out
+
+
+def _pavement_arrays(rows_all, ws_map):
+    """Unique paved street rows -> flat-ended segment arrays (A, B, half width, fid). All paved street classes,
+    in or out of US-town scope (divided carriageways and split one-way halves included; service/driveways excluded)."""
+    rows = {}
+    for _tx, _ty, _box, rs, _cells in rows_all:
+        for fid, sp, pts, _lon in rs:
+            if not (sp.kind == 'paved' and sp.cls in PAVE_CLASSES and not sp.link and sp.cls != 'service'):
+                continue
+            k = str(fid)
+            p = np.asarray(pts, np.float64)[:, :2]
+            if k not in rows or len(p) > len(rows[k][1]):
+                rows[k] = (sp, p)
+    A, B, HW, K = [], [], [], []
+    for k, (sp, p) in rows.items():
+        ws = ws_map.get(k)
+        if ws is not None and len(ws) != len(p):
+            ws = None
+        for j, (a, b) in enumerate(zip(p[:-1], p[1:])):
+            if abs(float(b[0]) - float(a[0])) + abs(float(b[1]) - float(a[1])) <= 1e-9:
+                continue
+            hw = float(sp.width) / 2.0 if ws is None else float(ws[j] + ws[j + 1]) / 4.0
+            A.append(a); B.append(b); HW.append(hw); K.append(k)
+    if not A:
+        return None
+    return (np.array(A, np.float64), np.array(B, np.float64), np.array(HW, np.float64), np.array(K, object))
+
+
+def _pavement_depths(P, pav):
+    """(depth, fid) of deepest pavement at each point P (flat-ended carriageway strips; negative outside)."""
+    if pav is None or len(P) == 0:
+        return np.full(len(P), -1e9), np.full(len(P), '', object)
+    A, B, HW, K = pav
+    d = B - A
+    L2 = np.maximum(np.sum(d * d, axis=1), 1e-18)
+    dep_out = np.empty(len(P), np.float64)
+    fid_out = np.empty(len(P), object)
+    for k in range(0, len(P), 128):
+        Q = P[k:k + 128]
+        traw = np.sum((Q[:, None, :] - A[None, :, :]) * d[None, :, :], axis=2) / L2[None, :]
+        t = np.clip(traw, 0.0, 1.0)
+        Pr = A[None, :, :] + t[:, :, None] * d[None, :, :]
+        dist = np.hypot(Pr[:, :, 0] - Q[:, None, 0], Pr[:, :, 1] - Q[:, None, 1])
+        dep = np.where((traw >= -1e-6) & (traw <= 1.0 + 1e-6), HW[None, :] - dist, -1e9)
+        j = np.argmax(dep, axis=1)
+        dep_out[k:k + len(Q)] = dep[np.arange(len(Q)), j]
+        fid_out[k:k + len(Q)] = K[j]
+    return dep_out, fid_out
+
+
+def _dens_poly(xy, step=0.25):
+    p = np.asarray(xy, np.float64)[:, :2]
+    if len(p) < 2:
+        return p
+    out = [p[0]]
+    for a, b in zip(p[:-1], p[1:]):
+        L = float(np.hypot(*(b - a)))
+        n = max(1, int(np.ceil(L / step)))
+        for j in range(1, n + 1):
+            out.append(a + (b - a) * (j / n))
+    return np.array(out, np.float64)
+
+
+def count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf):
+    """Curb, gutter and sidewalk edge points more than 1 m inside any paved street carriageway (pavement =
+    road centreline + drawn half width, flat-ended at road ends, all PAVE_CLASSES rows in/out of scope, tapers
+    included). Also per reported spot counts within 30 m and exact max depth near each spot."""
+    ws_map = _row_taper_widths(frame, rows_all, surf)
+    pav = _pavement_arrays(rows_all, ws_map)
+    events, seen = [], set()
+    max_seen = [0.0, None]
+    for _tx, _ty, _box, walks in walks_all:
+        for w in walks:
+            edges = []
+            if 'corner' in w:
+                c = w['corner']
+                edges.append(('curb', np.asarray(c['arc'], np.float64)[:, :2], None))
+                edges.append(('sidewalk_back', np.asarray(c['outer'], np.float64)[:, :2], None))
+            elif 'pts' in w:
+                curb, out = sidewalks.run_geometry(np.asarray(w['pts'], np.float64), w['side'], w['w'],
+                                                   w.get('end_n') if sidewalks.V2 else None)
+                edges.append(('curb', curb[:, :2], None))
+                edges.append(('sidewalk_back' if w['w'] > 0.35 else 'kerb_back', curb[:, :2] + w['w'] * out, None))
+            for kind, line, _h in edges:
+                P = _dens_poly(line)
+                dep, kk = _pavement_depths(P, pav)
+                if len(dep) == 0:
+                    continue
+                jmax = int(np.argmax(dep))
+                if float(dep[jmax]) > max_seen[0]:
+                    la, lo, _z = frame.enu_to_geodetic(float(P[jmax, 0]), float(P[jmax, 1]), 0.0)
+                    max_seen = [float(dep[jmax]), {'kind': kind, 'fid': w.get('fid'),
+                                                    'sides': w['corner'].get('road_sides') if 'corner' in w else None,
+                                                    'road': str(kk[jmax]), 'lat': round(float(la), 6),
+                                                    'lon': round(float(lo), 6)}]
+                for j in np.flatnonzero(dep > 1.0):
+                    q = P[j]
+                    sig = (kind, str(w.get('fid')), round(float(q[0]), 1), round(float(q[1]), 1), str(kk[j]))
+                    if sig in seen:
+                        continue
+                    seen.add(sig)
+                    la, lo, _z = frame.enu_to_geodetic(float(q[0]), float(q[1]), 0.0)
+                    events.append({'kind': kind, 'fid': w.get('fid'),
+                                   'sides': [str(a) + ':' + str(int(b)) for a, b in (w['corner'].get('road_sides') or ())]
+                                   if 'corner' in w else [str(w.get('fid')) + ':' + str(int(w.get('side', 0)))],
+                                   'road_fid': str(kk[j]), 'depth_m': round(float(dep[j]), 2),
+                                   'point': [round(float(q[0]), 1), round(float(q[1]), 1)],
+                                   'lat': round(float(la), 6), 'lon': round(float(lo), 6)})
+    for _tx, _ty, _box, chunks in chunks_all:
+        for ch in chunks:
+            if ch.get('m') != 'gutter1':
+                continue
+            arr = np.asarray(ch['n'], np.float64)[:, :2]
+            if len(arr) < 2:
+                continue
+            P = _dens_poly(arr)
+            # both gutter strip edges (chunk w=0.5, 0.25 m each side of n) and its centreline
+            nrm = np.gradient(P, axis=0)
+            ln = np.maximum(np.hypot(nrm[:, 0], nrm[:, 1]), 1e-9)
+            nrm = nrm / ln[:, None]
+            test = [P, P + 0.25 * np.c_[-nrm[:, 1], nrm[:, 0]], P - 0.25 * np.c_[-nrm[:, 1], nrm[:, 0]]]
+            for PP in test:
+                dep, kk = _pavement_depths(PP, pav)
+                if len(dep) == 0:
+                    continue
+                jmax = int(np.argmax(dep))
+                if float(dep[jmax]) > max_seen[0]:
+                    la, lo, _z = frame.enu_to_geodetic(float(PP[jmax, 0]), float(PP[jmax, 1]), 0.0)
+                    max_seen = [float(dep[jmax]), {'kind': 'gutter', 'road': str(kk[jmax]),
+                                                    'lat': round(float(la), 6), 'lon': round(float(lo), 6)}]
+                for j in np.flatnonzero(dep > 1.0):
+                    q = PP[j]
+                    sig = ('gutter', '', round(float(q[0]), 1), round(float(q[1]), 1), str(kk[j]))
+                    if sig in seen:
+                        continue
+                    seen.add(sig)
+                    la, lo, _z = frame.enu_to_geodetic(float(q[0]), float(q[1]), 0.0)
+                    events.append({'kind': 'gutter', 'fid': None, 'sides': [], 'road_fid': str(kk[j]),
+                                   'depth_m': round(float(dep[j]), 2), 'point': [round(float(q[0]), 1), round(float(q[1]), 1)],
+                                   'lat': round(float(la), 6), 'lon': round(float(lo), 6)})
+    events.sort(key=lambda e: -e['depth_m'])
+    spots = []
+    for name, sla, slo in ROUND4_SPOTS:
+        sx, sy, _z = frame.geodetic_to_enu(sla, slo, 0.0)
+        inside = any(box[0] <= sx <= box[2] and box[1] <= sy <= box[3] for _tx, _ty, box, _rs, _c in rows_all)
+        if not inside:
+            continue
+        near = [e for e in events if float(np.hypot(e['point'][0] - sx, e['point'][1] - sy)) <= 30.0]
+        spots.append({'name': name, 'lat': sla, 'lon': slo, 'intrusion_points_within_30m': len(near),
+                      'max_depth_m': max([e['depth_m'] for e in near], default=0.0)})
+    return {'pavement_intrusions': len(events), 'pavement_intrusion_events': events,
+            'pavement_intrusion_max': round(max_seen[0], 2) if max_seen[0] > -1e8 else 0.0,
+            'pavement_intrusion_max_at': max_seen[1],
+            'pavement_intrusion_spots': spots}
 
 
 def junctions_from_rows(rows):
@@ -548,6 +752,7 @@ def count_city(name, lat, lon, tiles, md, surf, live_ways=None, live_applied=Non
         from collections import Counter
         return dict(sorted(Counter(d['category'] for d in det).items()))
     cross = count_centerline_crossings(frame, walks_all, chunks_all, rows_all, in_scope_fids)
+    pave = count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf)
     res = {'city': name, 'tiles': tiles, 'junction_nodes': int(len(jnodes)),
            'in_scope_sides': total_sides, 'sides_no_curb': no_curb,
            'curb_ends_compared': len(curb_ends), 'loose_curb_ends_at_corners': curb_loose,
@@ -556,7 +761,7 @@ def count_city(name, lat, lon, tiles, md, surf, live_ways=None, live_applied=Non
            'curb_loose_sample': [d['q'] for d in curb_det[:10]],
            'gutter_loose_sample': [d['q'] for d in gutter_det[:10]],
            'curb_loose_all': curb_det, 'gutter_loose_all': gutter_det,
-           **cross,
+           **cross, **pave,
            'seconds': round(time.time() - t0, 1)}
     print(json.dumps(res), flush=True)
     return res

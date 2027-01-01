@@ -1408,7 +1408,15 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
     side-street opening's corners. Curb arcs are snapped only to a local run end on the same side (within
     4 m at a junction cut, 2.5 m at a blocker cut) whose snap segment does not cross, touch or lie along a
     street centre line, corner gutters close the gutter ends, unattached gutter
-    ends of a side join across the node, and US gutter arcs follow the corner curb. The ground-paint and road-mask corner-fill
+    ends of a side join across the node, and US gutter arcs follow the corner curb. A node with another street
+    branch is joined only as a near-straight continuation of the same named road (never a street split into
+    one-way halves, a divided carriageway beside it, or a same-state width change), and no join, snap, run
+    extension or gutter connector may put a curb, gutter or sidewalk edge more than 1 m inside any paved
+    street carriageway (all paved street classes, divided carriageways and split halves included; the
+    intrinsic full/bare width step of one named street is allowed at a bare-kerb transition). The bend
+    mitre and slab back edge are the arc's own offset (no far line crossing, fold or spike), a sharp turn
+    left in a snapped US corner arc is softened, and a US sidewalk/kerb line offset around a tight bend is
+    unself-intersected (the loop dropped at its crossing) so it stays out of the road. The ground-paint and road-mask corner-fill
     paths (`surface.paint_roads` / `corner_pads` / `road_mask`, `paintlist`) pass the tile's country down
     so the same curb-return fill polygons are painted into the ground when `ROADS_IN_GROUND=1` (non-US
     tiles keep the legacy pads). Non-US output is unchanged (AU keeps its first branch, 0.10 m height and

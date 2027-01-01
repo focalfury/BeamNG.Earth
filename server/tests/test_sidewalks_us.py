@@ -555,7 +555,7 @@ class UsCenterlineCrossingTest(unittest.TestCase):
     reported cities (embedded rows from the real Overture tiles + 2026-12-31/current OSM tags) and on synthetic
     side-street joins of a near-straight street."""
 
-    def _build_fixture(self, key):
+    def _build_fixture(self, key, with_widths=False):
         fx = DXFIX[key]
         rs = fx['roads']
         base = geodesy.EnuFrame(fx['lat'], fx['lon'], 0.0)
@@ -620,6 +620,14 @@ class UsCenterlineCrossingTest(unittest.TestCase):
         chunks = roads.build_tile(frame, 0, 0, [feat], lambda la, lo: np.zeros(np.shape(la)), urban_fn,
                                   walks=walks, roads_out=rows, country="US", left_hand=False)
         spot = np.asarray(frame.geodetic_to_enu(fx['lat'], fx['lon'], 0.0)[:2], np.float64)
+        if with_widths:
+            tapers = roads.road_tapers(feat, urban_fn, None, False)
+            row_ws = []
+            for fid, sp, pts, _lon in rows:
+                i = int(str(fid)[2:])
+                tla, tlo, _z = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+                row_ws.append(roads.taper_widths(float(sp.width), tapers[i], tlo, tla))
+            return frame, spot, walks, rows, chunks, row_ws
         return frame, spot, walks, rows, chunks
 
     def test_real_tile_fixtures_no_curb_or_gutter_crosses_a_town_street_centreline(self):
@@ -800,6 +808,251 @@ class UsCenterlineCrossingTest(unittest.TestCase):
         for q in ((75.0, 120.0), (85.0, 120.0)):
             self.assertGreater(_fy_min_dist_to_line(polys, np.array([q, q], np.float64)), 3.5,
                                "through-street curb continues across the cross street at %r" % (q,))
+
+
+def _fy_densify(xy, step=0.3):
+    p = np.asarray(xy, np.float64)[:, :2]
+    if len(p) < 2:
+        return p
+    out = [p[0]]
+    for a, b in zip(p[:-1], p[1:]):
+        L = float(np.hypot(*(b - a)))
+        n = max(1, int(np.ceil(L / step)))
+        for j in range(1, n + 1):
+            out.append(a + (b - a) * (j / n))
+    return np.array(out, np.float64)
+
+
+def _fy_pavement_segments(rows, row_ws=None):
+    """Flat-ended paved street carriageway strips (A, B, half width, fid): all paved street classes, in or out of
+    US-town scope, divided carriageways and split one-way halves included; service/driveways excluded. Half width is
+    the road's drawn width at each segment ((ws[i] + ws[i+1]) / 4, tapers included; spec.width / 2 where no taper)."""
+    segs = []
+    for ri, (fid, sp, pts, _lon) in enumerate(rows):
+        if sp.kind != "paved" or sp.cls not in ("residential", "living_street", "unclassified", "tertiary",
+                                                "secondary", "primary", "trunk") or sp.link or sp.cls == "service":
+            continue
+        xy = np.asarray(pts, np.float64)[:, :2]
+        ws = None if row_ws is None else row_ws[ri]
+        for k, (a, b) in enumerate(zip(xy[:-1], xy[1:])):
+            if abs(float(b[0]) - float(a[0])) + abs(float(b[1]) - float(a[1])) > 1e-9:
+                hw = float(sp.width) / 2.0 if ws is None or len(ws) != len(xy) else float(ws[k] + ws[k + 1]) / 4.0
+                segs.append((a, b, hw, str(fid)))
+    if not segs:
+        return None
+    return (np.array([q[0] for q in segs], np.float64), np.array([q[1] for q in segs], np.float64),
+            np.array([q[2] for q in segs], np.float64), np.array([q[3] for q in segs], object))
+
+
+def _fy_pavement_depth(q, pav):
+    if pav is None:
+        return -1e9, None
+    A, B, HW, K = pav
+    d = B - A
+    L2 = np.maximum(np.sum(d * d, axis=1), 1e-18)
+    traw = np.sum((q - A) * d, axis=1) / L2
+    t = np.clip(traw, 0.0, 1.0)
+    P = A + t[:, None] * d
+    dist = np.hypot(P[:, 0] - q[0], P[:, 1] - q[1])
+    dep = np.where((traw >= -1e-6) & (traw <= 1.0 + 1e-6), HW - dist, -1e9)
+    j = int(np.argmax(dep))
+    return float(dep[j]), str(K[j])
+
+
+def _fy_edges(w):
+    if "corner" in w:
+        c = w["corner"]
+        return [("curb", np.asarray(c["arc"], np.float64)[:, :2]),
+                ("sidewalk_back", np.asarray(c["outer"], np.float64)[:, :2])]
+    pts = np.asarray(w["pts"], np.float64)
+    curb, out = sidewalks.run_geometry(pts, w["side"], w["w"], None)
+    back = curb[:, :2] + w["w"] * out
+    return [("curb", curb[:, :2]), ("sidewalk_back" if w["w"] > 0.35 else "kerb_back", back)]
+
+
+def _fy_pavement_intrusions(walks, chunks, rows, limit=1.0, row_ws=None):
+    """Every curb, gutter or sidewalk edge point more than limit m inside any paved street carriageway."""
+    pav = _fy_pavement_segments(rows, row_ws)
+    bad = []
+    for w in walks:
+        for kind, line in _fy_edges(w):
+            for q in _fy_densify(line):
+                dep, k = _fy_pavement_depth(q, pav)
+                if dep > limit:
+                    bad.append((round(dep, 2), kind, str(w.get("fid"))[:8], k,
+                                [round(float(q[0]), 1), round(float(q[1]), 1)]))
+    for ch in chunks:
+        if ch.get("m") != "gutter1":
+            continue
+        for q in _fy_densify(np.asarray(ch["n"], np.float64)):
+            dep, k = _fy_pavement_depth(q, pav)
+            if dep > limit:
+                bad.append((round(dep, 2), "gutter", "", k, [round(float(q[0]), 1), round(float(q[1]), 1)]))
+    bad.sort(key=lambda e: -e[0])
+    return bad
+
+
+def _fy_curb_crossings(walks, chunks):
+    """Proper crossings between curb/gutter lines of different sides/roads (shared endpoints ignored)."""
+    polys = []
+    for w in walks:
+        if "corner" in w:
+            rs = w["corner"].get("road_sides") or ()
+            key = tuple((str(a), int(b)) for a, b in rs)
+            polys.append((key, np.asarray(w["corner"]["arc"], np.float64)[:, :2]))
+        elif "pts" in w:
+            key = ((str(w.get("fid")), int(w["side"])),)
+            curb, _o = sidewalks.run_geometry(np.asarray(w["pts"], np.float64), w["side"], w["w"], None)
+            polys.append((key, np.asarray(curb, np.float64)[:, :2]))
+    out = []
+    for i in range(len(polys)):
+        ka, a = polys[i]
+        for j in range(i + 1, len(polys)):
+            kb, b = polys[j]
+            for p, q in zip(a[:-1], a[1:]):
+                for r, t_ in zip(b[:-1], b[1:]):
+                    d1 = q - p
+                    d2 = t_ - r
+                    den = float(d1[0] * d2[1] - d1[1] * d2[0])
+                    if abs(den) < 1e-9:
+                        continue
+                    dx, dy = r[0] - p[0], r[1] - p[1]
+                    u = (dx * d2[1] - dy * d2[0]) / den
+                    v = (dx * d1[1] - dy * d1[0]) / den
+                    if 1e-4 < u < 1 - 1e-4 and 1e-4 < v < 1 - 1e-4:
+                        X = p + u * d1
+                        out.append((ka, kb, [round(float(X[0]), 1), round(float(X[1]), 1)]))
+    return out
+
+
+def _fy_sharp_turns(walks, center=None, radius=None, max_deg=90.0, max_fold=1.0):
+    """Interior vertices of curb/back edges turning more than max_deg or folded sideways more than max_fold m."""
+    out = []
+    for w in walks:
+        for kind, line in _fy_edges(w):
+            p = np.asarray(line, np.float64)[:, :2]
+            if len(p) < 3:
+                continue
+            if center is not None and float(np.min(np.hypot(p[:, 0] - center[0], p[:, 1] - center[1]))) > radius:
+                continue
+            for i in range(1, len(p) - 1):
+                v1 = p[i] - p[i - 1]
+                v2 = p[i + 1] - p[i]
+                l1 = float(np.hypot(*v1))
+                l2 = float(np.hypot(*v2))
+                if l1 < 1e-9 or l2 < 1e-9:
+                    continue
+                c = float(np.dot(v1, v2) / (l1 * l2))
+                ang = float(np.degrees(np.arccos(max(-1.0, min(1.0, c)))))
+                ch = p[i + 1] - p[i - 1]
+                L = float(np.hypot(*ch))
+                fold = 0.0 if L < 1e-9 else abs(float((p[i] - p[i - 1])[0] * ch[1] -
+                                                       (p[i] - p[i - 1])[1] * ch[0])) / L
+                if ang > max_deg or (ang > 35.0 and fold > max_fold):
+                    out.append((round(ang, 1), round(fold, 2), kind, str(w.get("fid"))[:8],
+                                [round(float(p[i][0]), 1), round(float(p[i][1]), 1)]))
+    out.sort(key=lambda e: -e[1])
+    return out
+
+
+class UsPavementIntrusionTest(unittest.TestCase):
+    """MYE-225: stronger real-tile rule - no curb, gutter or sidewalk edge more than 1 m inside the pavement of any
+    town street (all paved street rows, divided carriageways and split one-way halves included), plus synthetic
+    divided and split-street junctions, and smooth single curbs at the Brumosa/Del Palmar/Camino/Ventosa bends."""
+
+    def _fixture(self, key, with_widths=False):
+        return self._test_build()._build_fixture(key, with_widths=with_widths)
+
+    @staticmethod
+    def _test_build():
+        return UsCenterlineCrossingTest("test_real_tile_fixtures_no_curb_or_gutter_crosses_a_town_street_centreline")
+
+    def test_real_tile_fixtures_no_curb_gutter_or_sidewalk_edge_more_than_1m_inside_pavement(self):
+        for key in ("via_marwah", "75th", "tupelo", "buckeye", "paso_el_cid", "azafran_belleza"):
+            with self.subTest(spot=key):
+                _frame, _spot, walks, rows, chunks, row_ws = self._fixture(key, with_widths=True)
+                bad = _fy_pavement_intrusions(walks, chunks, rows, row_ws=row_ws)
+                self.assertEqual(bad, [], "curb/gutter/sidewalk edge >1 m inside a street carriageway at %s: %r"
+                                 % (key, bad[:5]))
+
+    def test_real_brumosa_azafran_west_side_single_smooth_curb(self):
+        frame, spot, walks, rows, chunks = self._fixture("brumosa_azafran")
+        sharp = _fy_sharp_turns(walks, center=spot, radius=40.0, max_deg=90.0, max_fold=1.0)
+        self.assertEqual(sharp, [], "sharp kink/spike in the curb at Via Brumosa x Via Azafran: %r" % (sharp[:5],))
+        # one curb line per side: no second curb line running within 0.35 m parallel over 2 m or more
+        polys = []
+        for w in walks:
+            if "corner" in w:
+                polys.append((("corner", str(w["corner"].get("road_sides"))),
+                              np.asarray(w["corner"]["arc"], np.float64)[:, :2]))
+            elif "pts" in w:
+                curb, _o = sidewalks.run_geometry(np.asarray(w["pts"], np.float64), w["side"], w["w"], None)
+                polys.append(((str(w.get("fid")), int(w["side"])), np.asarray(curb, np.float64)[:, :2]))
+        dup = []
+        for i in range(len(polys)):
+            for j in range(i + 1, len(polys)):
+                a = _fy_densify(polys[i][1], 0.3)
+                b = _fy_densify(polys[j][1], 0.3)
+                if len(a) < 2 or len(b) < 2:
+                    continue
+                if min(float(np.min(np.hypot(a[:, 0] - q[0], a[:, 1] - q[1]))) for q in b) > 0.35:
+                    continue
+                run = best = 0
+                for q in a:
+                    d = np.hypot(b[:, 0] - q[0], b[:, 1] - q[1])
+                    if float(d.min()) <= 0.35:
+                        run += 1
+                        best = max(best, run)
+                    else:
+                        run = 0
+                if best * 0.3 >= 2.0:
+                    dup.append((polys[i][0], polys[j][0], round(best * 0.3, 1)))
+        self.assertEqual(dup, [], "two parallel curb lines on the same side at Brumosa x Azafran: %r" % (dup[:5],))
+
+    def test_real_bend_curbs_have_no_sharp_kink(self):
+        for key in ("brumosa_delpalmar", "camino_ventosa"):
+            with self.subTest(spot=key):
+                _frame, spot, walks, rows, chunks = self._fixture(key)
+                sharp = _fy_sharp_turns(walks, center=spot, radius=35.0, max_deg=90.0, max_fold=1.0)
+                self.assertEqual(sharp, [], "kink inside the bend at %s: %r" % (key, sharp[:5]))
+
+    def _synthetic_build(self, lines, classes, widths, oneway=()):
+        from test_roads import FRAME, features, flat, rules
+        feat = features(lines, classes, surfaces=[(i, "asphalt") for i in range(len(lines))],
+                        widths=[(i, float(w)) for i, w in enumerate(widths)])
+        if oneway:
+            feat.rules = dict(feat.rules, oneway=rules([(i, float(v)) for i, v in oneway], "float"))
+        urban = lambda la, lo: np.ones(np.shape(la), bool)  # noqa: E731
+        walks, rows = [], []
+        chunks = roads.build_tile(FRAME, 0, 0, [feat], flat, urban, walks=walks, roads_out=rows,
+                                  country="US", left_hand=False)
+        return FRAME, walks, rows, chunks
+
+    def test_synthetic_divided_street_junction_no_intrusion_or_crossing(self):
+        # a divided road (two one-way carriageways 14 m apart) meeting a cross street: no curb, gutter or sidewalk
+        # edge >1 m inside either carriageway, and no curb runs of different sides crossing
+        FRAME, walks, rows, chunks = self._synthetic_build(
+            [[(20, 23), (240, 23)], [(20, 9), (240, 9)], [(120, -80), (120, 130)]],
+            ["secondary", "secondary", "residential"], [10.0, 10.0, 9.5],
+            oneway=[(0, 1.0), (1, 1.0)])
+        bad = _fy_pavement_intrusions(walks, chunks, rows)
+        self.assertEqual(bad, [], "divided street junction puts curb/gutter/sidewalk >1 m inside pavement: %r"
+                         % (bad[:5],))
+        cross = _fy_curb_crossings(walks, chunks)
+        self.assertEqual(cross, [], "curb lines cross each other at the divided junction: %r" % (cross[:5],))
+
+    def test_synthetic_split_street_one_way_halves_no_intrusion_or_crossing(self):
+        # a two-way street of width 15 m splits into two parallel one-way halves of 7.6 m: the width step is not a
+        # clean continuation for a FULL+FULL join; no edge >1 m inside either half and no curb runs crossing
+        FRAME, walks, rows, chunks = self._synthetic_build(
+            [[(120, 240), (120, 120)], [(120, 120), (116, 0)], [(120, 120), (128, 0)]],
+            ["residential", "residential", "residential"], [15.0, 7.6, 7.6],
+            oneway=[(1, 1.0), (2, 1.0)])
+        bad = _fy_pavement_intrusions(walks, chunks, rows)
+        self.assertEqual(bad, [], "split street one-way halves put curb/gutter/sidewalk >1 m inside pavement: %r"
+                         % (bad[:5],))
+        cross = _fy_curb_crossings(walks, chunks)
+        self.assertEqual(cross, [], "curb lines cross each other at the split street: %r" % (cross[:5],))
 
 
 if __name__ == "__main__":
