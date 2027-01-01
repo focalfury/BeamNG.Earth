@@ -18,6 +18,9 @@ import surface  # noqa: E402
 
 FIXTURES = json.loads(r'''{"13347251":{"ll":[[-117.7737399,33.8879157],[-117.7737041,33.8878821],[-117.7736828,33.8878408],[-117.7736746,33.8877962],[-117.7736687,33.8876789],[-117.7735918,33.8857203],[-117.773594,33.8856843],[-117.7736007,33.8856578],[-117.7736124,33.8856325],[-117.7736296,33.8856096],[-117.7736702,33.8855802],[-117.7736996,33.8855687],[-117.7737307,33.8855609],[-117.7738057,33.8855521],[-117.7740544,33.8855411],[-117.7741296,33.885534],[-117.774172,33.8855263],[-117.7743163,33.8854877],[-117.7744458,33.8854635]],"tags":{"name":"Via Brumosa","width":"11","lanes":"2","surface":"asphalt"}},"1597325155":{"ll":[[-117.7742848,33.8847428],[-117.7742814,33.8848506],[-117.7742852,33.884958],[-117.7743016,33.8850656],[-117.7743279,33.8851718],[-117.774361,33.8852766],[-117.7744022,33.8853803],[-117.7744458,33.8854635]],"tags":{"name":"Via Azafran","width":"15","lanes":"2","surface":"asphalt"}},"764080258":{"ll":[[-117.7744458,33.8854635],[-117.7745329,33.8855992],[-117.7746358,33.8857269],[-117.7747481,33.8858371],[-117.7749056,33.8859697],[-117.7749669,33.8860115],[-117.7750552,33.8860638],[-117.7751378,33.8861069],[-117.7752133,33.8861422],[-117.7753809,33.8862056],[-117.7755946,33.8862702],[-117.7757066,33.886304]],"tags":{"name":"Via Azafran","sidewalk":"separate","width":"12.5","lanes":"2","surface":"asphalt"}},"853258899":{"ll":[[-117.7737399,33.8879157],[-117.7737866,33.8879382],[-117.7738391,33.8879487],[-117.7743586,33.8879423],[-117.7744017,33.887946],[-117.7744333,33.8879522],[-117.7745021,33.8879783]],"tags":{"name":"Via Del Palmar","sidewalk:left":"separate","sidewalk:right":"no","width":"11","lanes":"2","surface":"asphalt"}},"13289894":{"ll":[[-117.772762,33.8894369],[-117.7727183,33.8894108],[-117.7726874,33.8894025],[-117.7726552,33.889399],[-117.772275,33.8894077]],"tags":{"name":"Camino De Los Cantos","width":"11","lanes":"2","surface":"asphalt"}},"13362914":{"ll":[[-117.7727777,33.8903574],[-117.7728178,33.890143],[-117.7728202,33.8900166],[-117.7728006,33.8895197],[-117.7727895,33.8894756],[-117.772762,33.8894369]],"tags":{"name":"Via Ventosa","sidewalk":"right","width":"11","lanes":"2","surface":"asphalt"}},"13292382":{"ll":[[-117.7723954,33.8876743],[-117.772436,33.8876621],[-117.7724717,33.8876419],[-117.7724927,33.8876214],[-117.7725072,33.8875973],[-117.7725165,33.8875622],[-117.7725178,33.8875261],[-117.7724269,33.8851647],[-117.772394,33.8844078],[-117.7723869,33.8843722],[-117.7723758,33.8843468],[-117.7723519,33.884317],[-117.7723274,33.8842994],[-117.7722881,33.8842847],[-117.7722452,33.8842815]],"tags":{"name":"Vista Dell Amigo","width":"11","lanes":"2","surface":"asphalt"}},"13322699":{"ll":[[-117.7712591,33.8846378],[-117.771434,33.8845454],[-117.7715117,33.8845128],[-117.7721927,33.8842924],[-117.7722452,33.8842815]],"tags":{"name":"Via Jardin","width":"11","lanes":"2","surface":"asphalt"}}}''')
 
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "us_curbs_spots.json"), "rb") as _fh:
+    DXFIX = json.loads(_fh.read())
+
 WAY_NODE = {
     "1": (33.8854635, -117.7744458),
     "2": (33.8879157, -117.7737399),
@@ -455,6 +458,286 @@ class UsGroundPaintTest(unittest.TestCase):
         for cc in ("CA", "AU", "GB", "DE"):
             self.assertTrue(_same_pads(_ground_pads(feat, frame, cc), base_pads),
                             "non-US (%s) ground-paint pads changed for the bare/bare fixture" % cc)
+
+
+def _fy_seg_hits(a, b, xy):
+    """Whether 2D segment a-b crosses/touches polyline xy (same test as tools/us_curbs_counts.py)."""
+    xy = np.asarray(xy, np.float64)
+    if len(xy) < 2:
+        return False
+    ax, ay = float(a[0]), float(a[1])
+    bx, by = float(b[0]), float(b[1])
+    x0, x1 = min(ax, bx) - 1e-9, max(ax, bx) + 1e-9
+    y0, y1 = min(ay, by) - 1e-9, max(ay, by) + 1e-9
+    px, py = xy[:-1, 0], xy[:-1, 1]
+    qx, qy = xy[1:, 0], xy[1:, 1]
+    m = (np.maximum(px, qx) >= x0) & (np.minimum(px, qx) <= x1) & \
+        (np.maximum(py, qy) >= y0) & (np.minimum(py, qy) <= y1)
+    if m.any():
+        rx, ry = bx - ax, by - ay
+        sx, sy = qx[m] - px[m], qy[m] - py[m]
+        den = rx * sy - ry * sx
+        dx, dy = px[m] - ax, py[m] - ay
+        with np.errstate(divide='ignore', invalid='ignore'):
+            t = (dx * sy - dy * sx) / den
+            u = (dx * ry - dy * rx) / den
+        if bool(((np.abs(den) > 1e-12) & (t >= -1e-9) & (t <= 1 + 1e-9) &
+                 (u >= -1e-9) & (u <= 1 + 1e-9)).any()):
+            return True
+    for q in (a, b):
+        if float(np.min(np.hypot(xy[:, 0] - float(q[0]), xy[:, 1] - float(q[1])))) <= 1e-7:
+            return True
+    L2 = (bx - ax) ** 2 + (by - ay) ** 2
+    if L2 > 1e-18:
+        t = np.clip(((xy[:, 0] - ax) * (bx - ax) + (xy[:, 1] - ay) * (by - ay)) / L2, 0.0, 1.0)
+        d = np.hypot(ax + t * (bx - ax) - xy[:, 0], ay + t * (by - ay) - xy[:, 1])
+        if float(d.min()) <= 1e-7:
+            return True
+    return False
+
+
+def _fy_polys(walks, chunks):
+    out = []
+    for w in walks:
+        if 'corner' in w:
+            out.append(('curb', np.asarray(w['corner']['arc'], np.float64)[:, :2]))
+        elif 'pts' in w:
+            curb, _o = sidewalks.run_geometry(np.asarray(w['pts'], np.float64), w['side'], w['w'],
+                                              w.get('end_n') if sidewalks.V2 else None)
+            out.append(('curb', np.asarray(curb, np.float64)[:, :2]))
+    for ch in chunks:
+        if ch.get('m') == 'gutter1':
+            out.append(('gutter', np.asarray(ch['n'], np.float64)[:, :2]))
+    return out
+
+
+def _fy_centerlines(rows):
+    out, seen = [], set()
+    for fid, sp, pts, _lon in rows:
+        k = str(fid)
+        if k in seen:
+            continue
+        seen.add(k)
+        if not (sp.kind == 'paved' and not sp.link and not roads.limited_access(sp)
+                and sp.cls not in ('service', 'motorway')):
+            continue
+        out.append((k, np.asarray(pts, np.float64)[:, :2]))
+    return out
+
+
+def _fy_crossings(polys, lines):
+    out = []
+    for kind, xy in polys:
+        for j in range(len(xy) - 1):
+            a, b = xy[j], xy[j + 1]
+            for k, cxy in lines:
+                if _fy_seg_hits(a, b, cxy):
+                    out.append((kind, k, [round(float(a[0]), 1), round(float(a[1]), 1)]))
+    return out
+
+
+def _fy_min_dist_to_line(polys, line):
+    dmin = 1e9
+    xy = np.asarray(line, np.float64)
+    for _kind, p in polys:
+        for q in p:
+            for k in range(len(xy) - 1):
+                a, b = xy[k], xy[k + 1]
+                ab = b - a
+                L2 = float(ab @ ab)
+                t = 0.0 if L2 <= 1e-12 else float(np.clip(((q - a) @ ab) / L2, 0.0, 1.0))
+                dmin = min(dmin, float(np.hypot(*(q - (a + t * ab)))))
+    return dmin
+
+
+class UsCenterlineCrossingTest(unittest.TestCase):
+    """MYE-221: no curb or gutter may cross the centre line of a town street, on real tile geometry from the two
+    reported cities (embedded rows from the real Overture tiles + 2026-12-31/current OSM tags) and on synthetic
+    side-street joins of a near-straight street."""
+
+    def _build_fixture(self, key):
+        fx = DXFIX[key]
+        rs = fx['roads']
+        base = geodesy.EnuFrame(fx['lat'], fx['lon'], 0.0)
+        la0, lo0, _ = base.enu_to_geodetic(-128.0, -128.0, 0.0)
+        frame = geodesy.EnuFrame(float(la0), float(lo0), 0.0)
+        coords, part_off, ring_off, coord_off = [], [0], [0], [0]
+        for r in rs:
+            for x, y in r['ll']:
+                coords.append((x, y))
+            coord_off.append(len(coords))
+            ring_off.append(len(coord_off) - 1)
+            part_off.append(len(ring_off) - 1)
+        n = len(rs)
+        attrs = {
+            "class": np.array([r['cls'] for r in rs], object),
+            "subtype": np.array(["road"] * n, object),
+            "name": np.array([r['name'] for r in rs], object),
+            "osm_sidewalk": np.array([r['sw'][0] for r in rs], object),
+            "osm_sidewalk_left": np.array([r['sw'][1] for r in rs], object),
+            "osm_sidewalk_right": np.array([r['sw'][2] for r in rs], object),
+            "osm_sidewalk_both": np.array([r['sw'][3] for r in rs], object),
+            "osm_kerb": np.array([r['kerb'][0] for r in rs], object),
+            "osm_kerb_left": np.array([r['kerb'][1] for r in rs], object),
+            "osm_kerb_right": np.array([r['kerb'][2] for r in rs], object),
+            "osm_kerb_both": np.array([r['kerb'][3] for r in rs], object),
+        }
+        feat = mapgeom.Features(
+            layer="roads", ids=np.array([f"fx{i:02d}" for i in range(n)], object),
+            kind=np.full(n, mapgeom.LINE, np.uint8),
+            part_off=np.array(part_off, np.int64), ring_off=np.array(ring_off, np.int64),
+            coord_off=np.array(coord_off, np.int64), lonlat=np.array(coords, np.float64), attrs=attrs,
+            rules={"surface": _rules([(i, "asphalt") for i in range(n)]),
+                   "width": _rules([(i, float(r['width'])) for i, r in enumerate(rs)], "float"),
+                   "level": _rules([]), "flags": _rules([]), "subclass": _rules([])})
+        in_lines = []
+        for r in rs:
+            if not r['in_scope'] or r['cls'] == 'service':
+                continue
+            p = np.array([frame.geodetic_to_enu(y, x, 0.0)[:2] for x, y in r['ll']], np.float64)
+            in_lines.append(p)
+
+        def urban_fn(la, lo):
+            la = np.asarray(la, np.float64)
+            lo = np.asarray(lo, np.float64)
+            e, nn, _u = frame.geodetic_to_enu(la, lo, np.zeros(la.shape))
+            pts = np.c_[e, nn]
+            ok = np.zeros(len(pts), bool)
+            for p in in_lines:
+                for qi, q in enumerate(pts):
+                    if ok[qi]:
+                        continue
+                    for k in range(len(p) - 1):
+                        ab = p[k + 1] - p[k]
+                        L2 = float(ab @ ab)
+                        t = 0.0 if L2 <= 1e-12 else float(np.clip(((q - p[k]) @ ab) / L2, 0.0, 1.0))
+                        if float(np.hypot(*(q - (p[k] + t * ab)))) <= 31.0:
+                            ok[qi] = True
+                            break
+            return ok
+
+        walks, rows = [], []
+        chunks = roads.build_tile(frame, 0, 0, [feat], lambda la, lo: np.zeros(np.shape(la)), urban_fn,
+                                  walks=walks, roads_out=rows, country="US", left_hand=False)
+        spot = np.asarray(frame.geodetic_to_enu(fx['lat'], fx['lon'], 0.0)[:2], np.float64)
+        return frame, spot, walks, rows, chunks
+
+    def test_real_tile_fixtures_no_curb_or_gutter_crosses_a_town_street_centreline(self):
+        for key in ("via_marwah", "75th", "tupelo", "buckeye"):
+            with self.subTest(spot=key):
+                _frame, _spot, walks, rows, chunks = self._build_fixture(key)
+                polys = _fy_polys(walks, chunks)
+                self.assertTrue(polys, "fixture built no curb/gutter geometry")
+                bad = _fy_crossings(polys, _fy_centerlines(rows))
+                self.assertEqual(bad, [], "curb/gutter crosses a town street centreline at %s: %r" % (key, bad))
+
+    def test_real_fixture_curb_stops_at_side_street_opening(self):
+        for key in ("75th", "tupelo", "buckeye"):
+            with self.subTest(spot=key):
+                fx = DXFIX[key]
+                _frame, _spot, walks, rows, chunks = self._build_fixture(key)
+                polys = _fy_polys(walks, chunks)
+                side = [r for r in fx['roads'] if not r['in_scope'] and r['cls'] != 'service']
+                self.assertTrue(side)
+                for r in side:
+                    line = np.array([[_frame.geodetic_to_enu(y, x, 0.0)[0], _frame.geodetic_to_enu(y, x, 0.0)[1]]
+                                     for x, y in r['ll']], np.float64)
+                    d = _fy_min_dist_to_line(polys, line)
+                    self.assertGreaterEqual(d, float(r['width']) / 2.0 - 0.6,
+                                            "curb/gutter runs into the side street at %s (%.2f m from its centre)" % (key, d))
+
+    def test_snap_corner_never_jumps_across_a_street_to_far_run_end(self):
+        # a corner arc end on one side of a street, whose run has no local end, must not snap to a run end ~11 m away
+        # on the other side of the street (12 m was accepted once: Via Del Palmar x Via Marwah, MYE-221)
+        centerline = np.array([[5.0, -10.0], [5.0, 10.0]], np.float64)
+        runs = [{"fid": "A", "side": -1, "pts": np.array([[11.0, 0.0, 0.0], [30.0, 0.0, 0.0]], np.float64),
+                 "w": 0.3, "j": (True, True)}]
+        corner = {"arc": np.array([[0.3, 0.0, 0.0], [2.0, 3.0, 0.0]], np.float64),
+                  "inward": np.array([[-1.0, 0.0], [0.0, 1.0]], np.float64),
+                  "outer": [[0.6, 0.0, 0.0], [1.5, 3.5, 0.0], [2.3, 3.0, 0.0]],
+                  "road_sides": (("A", -1), ("B", 1))}
+        old = corner["arc"][0, :2].copy()
+        roads._us_snap_corners([corner], runs)
+        new = corner["arc"][0, :2]
+        moved = float(np.hypot(*(new - old)))
+        self.assertLessEqual(moved, 2.5, "corner arc end snapped %.1f m across the street" % moved)
+        self.assertFalse(_fy_seg_hits(old, new, centerline),
+                         "snap segment crosses the street centre line (%.1f m)" % moved)
+
+    def _synthetic_build(self, lines, classes, widths, urban_fn=None, side_id=None):
+        from test_roads import FRAME, features, flat
+        feat = features(lines, classes, surfaces=[(i, "asphalt") for i in range(len(lines))],
+                        widths=[(i, float(w)) for i, w in enumerate(widths)])
+        urban = urban_fn or (lambda la, lo: np.ones(np.shape(la), bool))
+        walks, rows = [], []
+        chunks = roads.build_tile(FRAME, 0, 0, [feat], flat, urban, walks=walks, roads_out=rows,
+                                  country="US", left_hand=False)
+        return FRAME, feat, walks, rows, chunks
+
+    def test_synthetic_t_junction_one_branch_side_street_near_straight(self):
+        # main street split in two Overture-like pieces N/S, one side street joining from the east (T):
+        # far/west curb runs on through; side-street opening stops the east curb; side street curb joins at corners
+        FRAME, feat, walks, rows, chunks = self._synthetic_build(
+            [[(120, 20), (120, 120)], [(120, 120), (120, 240)], [(120, 120), (240, 120)]],
+            ["residential", "residential", "residential"], [10.0, 10.0, 9.0])
+        polys = _fy_polys(walks, chunks)
+        bad = _fy_crossings(polys, _fy_centerlines(rows))
+        self.assertEqual(bad, [], "curb/gutter crosses a centre line in the T junction: %r" % (bad,))
+        side_line = np.array([[120.0, 120.0], [240.0, 120.0]], np.float64)
+        d = _fy_min_dist_to_line(polys, side_line)
+        self.assertGreaterEqual(d, 9.0 / 2.0 - 0.6, "curb/gutter runs into the side street opening (%.2f m)" % d)
+        # far side continues on across the node (west curb at x = 115)
+        self.assertLessEqual(_fy_min_dist_to_line(polys, np.array([[115.0, 120.0], [115.0, 120.0]])), 0.6,
+                             "far-side curb is open across the T junction")
+        node = np.array([120.0, 120.0], np.float64)
+        ends = _curb_ends(walks)
+        self.assertEqual(_near_loose(ends, node, radius=20.0, tol=0.08), [], "loose curb end at the T junction")
+
+    def test_synthetic_t_junction_out_of_scope_side_street_is_not_crossed(self):
+        from test_roads import FRAME
+        # side street east of x=100 is outside town (urban False, as Tupelo Drive west of Modaff / Buckeye Drive):
+        # its branch must still stop the through street's curb at the opening
+        node = np.array([80.0, 120.0], np.float64)
+
+        def urban(la, lo):
+            e, _n, _u = FRAME.geodetic_to_enu(la, lo, 0.0)
+            return np.asarray(e, np.float64) < 100.0
+        FRAME, feat, walks, rows, chunks = self._synthetic_build(
+            [[(80, 20), (80, 120)], [(80, 120), (80, 240)], [(80, 120), (220, 120)]],
+            ["residential", "residential", "residential"], [10.0, 10.0, 9.0], urban_fn=urban)
+        specs = [sp for _f, sp, _p, _l in rows]
+        self.assertFalse(all(sp.urban for sp in specs), "fixture did not make the side street out of scope")
+        polys = _fy_polys(walks, chunks)
+        bad = _fy_crossings(polys, _fy_centerlines(rows))
+        self.assertEqual(bad, [], "curb/gutter crosses the out-of-scope side street: %r" % (bad,))
+        side_line = np.array([[80.0, 120.0], [220.0, 120.0]], np.float64)
+        d = _fy_min_dist_to_line(polys, side_line)
+        self.assertGreaterEqual(d, 9.0 / 2.0 - 0.6, "curb/gutter runs into the side street opening (%.2f m)" % d)
+        self.assertLessEqual(_fy_min_dist_to_line(polys, np.array([[75.0, 120.0], [75.0, 120.0]])), 0.6,
+                             "far-side curb is open across the T junction")
+
+    def test_synthetic_cross_street_two_out_of_scope_branches_not_crossed(self):
+        from test_roads import FRAME
+        # both branches east and west out of scope (Modaff Road across 75th Street's carriageway): the through
+        # street's curb must stop on both sides at the opening corners, and never run across the cross street
+        def urban(la, lo):
+            e, _n, _u = FRAME.geodetic_to_enu(la, lo, 0.0)
+            return np.abs(np.asarray(e, np.float64) - 80.0) < 20.0
+        FRAME, feat, walks, rows, chunks = self._synthetic_build(
+            [[(80, 20), (80, 120)], [(80, 120), (80, 240)],
+             [(80, 120), (220, 120)], [(80, 120), (-60, 120)]],
+            ["residential", "residential", "secondary", "secondary"], [10.0, 10.0, 12.0, 12.0], urban_fn=urban)
+        self.assertLess(sum(1 for _f, sp, _p, _l in rows if sp.urban), 3,
+                        "fixture did not make both cross-street branches out of scope")
+        polys = _fy_polys(walks, chunks)
+        bad = _fy_crossings(polys, _fy_centerlines(rows))
+        self.assertEqual(bad, [], "curb/gutter crosses the out-of-scope cross street: %r" % (bad,))
+        cross = np.array([[-60.0, 120.0], [220.0, 120.0]], np.float64)
+        d = _fy_min_dist_to_line(polys, cross)
+        self.assertGreaterEqual(d, 12.0 / 2.0 - 0.6, "curb/gutter runs into the cross street (%.2f m)" % d)
+        for q in ((75.0, 120.0), (85.0, 120.0)):
+            self.assertGreater(_fy_min_dist_to_line(polys, np.array([q, q], np.float64)), 3.5,
+                               "through-street curb continues across the cross street at %r" % (q,))
 
 
 if __name__ == "__main__":

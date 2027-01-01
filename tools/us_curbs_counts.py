@@ -126,7 +126,129 @@ def tile_keys(frame, tx, ty, margin=0):
 CITIES = [
     ('yorba-linda', 33.8850, -117.7735, [(-1, 0), (0, 0), (-1, 1), (0, 1), (-1, 2), (0, 2)]),
     ('naperville', 41.762917, -88.144418, [(-1, 0), (0, 0), (-1, 1), (0, 1)]),
+    ('naperville-modaff', 41.74875, -88.14774, [(-1, -1), (0, -1), (-1, 0), (0, 0), (-1, 1), (0, 1)]),
 ]
+
+# Dan's reported curb-across-roadway spots (MYE-221), for the per-spot regression count.
+REPORTED_SPOTS = [
+    ('Via Del Palmar at Via Marwah', 33.887977, -117.774510),
+    ('Modaff Road at 75th Street (north carriageway)', 41.74806, -88.14775),
+    ('Modaff Road at 75th Street (south carriageway)', 41.74791, -88.14775),
+    ('Modaff Road at Tupelo Drive', 41.74875, -88.14774),
+    ('Modaff Road at Buckeye Drive', 41.74966, -88.14772),
+]
+
+
+def seg_hit_polyline(a, b, xy):
+    """(hit, point) where the 2D segment a-b crosses/touches polyline xy."""
+    xy = np.asarray(xy, np.float64)
+    if len(xy) < 2:
+        return False, None
+    ax, ay = float(a[0]), float(a[1])
+    bx, by = float(b[0]), float(b[1])
+    x0, x1 = min(ax, bx) - 1e-9, max(ax, bx) + 1e-9
+    y0, y1 = min(ay, by) - 1e-9, max(ay, by) + 1e-9
+    px, py = xy[:-1, 0], xy[:-1, 1]
+    qx, qy = xy[1:, 0], xy[1:, 1]
+    m = (np.maximum(px, qx) >= x0) & (np.minimum(px, qx) <= x1) & \
+        (np.maximum(py, qy) >= y0) & (np.minimum(py, qy) <= y1)
+    if not m.any():
+        return False, None
+    rx, ry = bx - ax, by - ay
+    sx, sy = qx[m] - px[m], qy[m] - py[m]
+    den = rx * sy - ry * sx
+    dx, dy = px[m] - ax, py[m] - ay
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t = (dx * sy - dy * sx) / den
+        u = (dx * ry - dy * rx) / den
+    hit = (np.abs(den) > 1e-12) & (t >= -1e-9) & (t <= 1 + 1e-9) & (u >= -1e-9) & (u <= 1 + 1e-9)
+    if hit.any():
+        k = int(np.flatnonzero(hit)[0])
+        tt = float(np.clip(t[k], 0.0, 1.0))
+        return True, np.array([ax + tt * rx, ay + tt * ry], np.float64)
+    # touching: segment endpoint on polyline, or polyline vertex on segment
+    for q in (a, b):
+        if float(np.min(np.hypot(xy[:, 0] - float(q[0]), xy[:, 1] - float(q[1])))) <= 1e-7:
+            return True, np.asarray(q, np.float64)
+    L2 = rx * rx + ry * ry
+    if L2 > 1e-18:
+        t = np.clip(((xy[:, 0] - ax) * rx + (xy[:, 1] - ay) * ry) / L2, 0.0, 1.0)
+        d = np.hypot(ax + t * rx - xy[:, 0], ay + t * ry - xy[:, 1])
+        k = int(np.argmin(d))
+        if float(d[k]) <= 1e-7:
+            return True, np.array([ax + t[k] * rx, ay + t[k] * ry], np.float64)
+    return False, None
+
+
+def count_centerline_crossings(frame, walks_all, chunks_all, rows_all, in_scope_fids):
+    """Count curb/gutter segments crossing any paved through-street centre line (driveways/service excluded)."""
+    clines = {}
+    for tx, ty, box, rows, cells in rows_all:
+        for fid, sp, pts, lon in rows:
+            key = str(fid)
+            if not (sp.kind == 'paved' and not sp.link and not roads.limited_access(sp)
+                    and sp.cls not in ('service', 'motorway')):
+                continue
+            p = np.asarray(pts, np.float64)[:, :2]
+            prev = clines.get(key)
+            if prev is None or len(p) > len(prev[1]):
+                clines[key] = (sp, p)
+    clines = [(k, sp, p) for k, (sp, p) in clines.items()]
+    polys = []
+    for tx, ty, box, walks in walks_all:
+        for w in walks:
+            if 'corner' in w:
+                c = w['corner']
+                rs = c.get('road_sides')
+                if not rs:
+                    continue
+                if any(str(f) not in in_scope_fids for f, s in rs):
+                    continue
+                polys.append(('curb', {'kind': 'corner', 'sides': [str(f) + ':' + str(int(s)) for f, s in rs],
+                                       'tile': [tx, ty]}, np.asarray(c['arc'], np.float64)[:, :2]))
+            elif 'pts' in w:
+                if str(w.get('fid')) not in in_scope_fids:
+                    continue
+                curb, _o = sidewalks.run_geometry(np.asarray(w['pts'], np.float64), w['side'], w['w'],
+                                                   w.get('end_n') if sidewalks.V2 else None)
+                polys.append(('curb', {'kind': 'run', 'sides': [str(w.get('fid')) + ':' + str(int(w['side']))],
+                                       'w': w.get('w'), 'kerb_only': bool(w.get('kerb_only')), 'tile': [tx, ty]},
+                              np.asarray(curb, np.float64)[:, :2]))
+    for tx, ty, box, chunks in chunks_all:
+        for ch in chunks:
+            if ch.get('m') != 'gutter1':
+                continue
+            polys.append(('gutter', {'kind': 'gutter', 'tile': [tx, ty]},
+                          np.asarray(ch['n'], np.float64)[:, :2]))
+    events, seen = [], set()
+    for kind, meta, xy in polys:
+        for j in range(len(xy) - 1):
+            a, b = xy[j], xy[j + 1]
+            if float(np.hypot(*(b - a))) < 1e-9:
+                continue
+            for k, sp, cxy in clines:
+                hit, pt = seg_hit_polyline(a, b, cxy)
+                if not hit:
+                    continue
+                sig = (kind, round(float(pt[0]), 2), round(float(pt[1]), 2), k, tuple(meta.get('sides', ())))
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                la, lo, _ = frame.enu_to_geodetic(float(pt[0]), float(pt[1]), 0.0)
+                events.append({**meta, 'road_fid': k, 'road_cls': sp.cls, 'road_urban': bool(sp.urban),
+                               'point': [round(float(pt[0]), 2), round(float(pt[1]), 2)],
+                               'lat': round(float(la), 6), 'lon': round(float(lo), 6)})
+    spots = []
+    for name, sla, slo in REPORTED_SPOTS:
+        sx, sy, _ = frame.geodetic_to_enu(sla, slo, 0.0)
+        inside = any(box[0] <= sx <= box[2] and box[1] <= sy <= box[3] for _tx, _ty, box, _rows, _cells in rows_all)
+        if not inside:
+            continue
+        near = [e for e in events if float(np.hypot(e['point'][0] - sx, e['point'][1] - sy)) <= 30.0]
+        spots.append({'name': name, 'lat': sla, 'lon': slo, 'crossings_within_30m': len(near)})
+    return {'centerline_crossings': len(events), 'centerline_crossing_events': events,
+            'reported_spot_crossings': spots}
+
 
 def junctions_from_rows(rows):
     pts = []
@@ -425,6 +547,7 @@ def count_city(name, lat, lon, tiles, md, surf, live_ways=None, live_applied=Non
     def summary(det):
         from collections import Counter
         return dict(sorted(Counter(d['category'] for d in det).items()))
+    cross = count_centerline_crossings(frame, walks_all, chunks_all, rows_all, in_scope_fids)
     res = {'city': name, 'tiles': tiles, 'junction_nodes': int(len(jnodes)),
            'in_scope_sides': total_sides, 'sides_no_curb': no_curb,
            'curb_ends_compared': len(curb_ends), 'loose_curb_ends_at_corners': curb_loose,
@@ -433,6 +556,7 @@ def count_city(name, lat, lon, tiles, md, surf, live_ways=None, live_applied=Non
            'curb_loose_sample': [d['q'] for d in curb_det[:10]],
            'gutter_loose_sample': [d['q'] for d in gutter_det[:10]],
            'curb_loose_all': curb_det, 'gutter_loose_all': gutter_det,
+           **cross,
            'seconds': round(time.time() - t0, 1)}
     print(json.dumps(res), flush=True)
     return res
