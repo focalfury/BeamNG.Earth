@@ -1404,9 +1404,10 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
     are joined with mitre corners, extending their runs and gutters to the node. No join is made when any
     other paved street branch (in or out of US-town scope: a divided carriageway, a street across an
     urban/landcover boundary) opens on that physical side of the node, or when the join arc would touch a
-    street centre line; the curb then stops at the side-street opening's corners. Curb arcs are snapped only
-    to a local run end on the same side (within 4 m at a junction cut, 2.5 m at a blocker cut) whose snap
-    segment does not cross a street centre line, corner gutters close the gutter ends, unattached gutter
+    street centre line (including collinear overlap or touching along it); the curb then stops at the
+    side-street opening's corners. Curb arcs are snapped only to a local run end on the same side (within
+    4 m at a junction cut, 2.5 m at a blocker cut) whose snap segment does not cross, touch or lie along a
+    street centre line, corner gutters close the gutter ends, unattached gutter
     ends of a side join across the node, and US gutter arcs follow the corner curb. The ground-paint and road-mask corner-fill
     paths (`surface.paint_roads` / `corner_pads` / `road_mask`, `paintlist`) pass the tile's country down
     so the same curb-return fill polygons are painted into the ground when `ROADS_IN_GROUND=1` (non-US

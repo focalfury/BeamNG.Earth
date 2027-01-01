@@ -18535,7 +18535,7 @@ def _us_line_x(p, d, q, e):
 
 
 def _us_seg_hits_polyline(a, b, xy):
-    """Does the 2D segment a-b intersect polyline xy (at any point, endpoints included)?"""
+    """Does the 2D segment a-b intersect or touch polyline xy (any point, endpoints and collinear overlap)?"""
     xy = np.asarray(xy, np.float64)
     if len(xy) < 2:
         return False
@@ -18562,6 +18562,27 @@ def _us_seg_hits_polyline(a, b, xy):
     for q in (a, b):
         d = np.hypot(xy[:, 0] - float(q[0]), xy[:, 1] - float(q[1]))
         if float(d.min()) <= 1e-7:
+            return True
+    L2 = rx * rx + ry * ry
+    if L2 <= 1e-18:
+        ex, ey = qx - px, qy - py
+        el2 = ex * ex + ey * ey
+        tq = ((ax - px) * ex + (ay - py) * ey) / np.maximum(el2, 1e-18)
+        tp = np.clip(np.where(el2 > 1e-18, tq, 0.0), 0.0, 1.0)
+        d = np.hypot(px + tp * ex - ax, py + tp * ey - ay)
+        return bool(float(d.min()) <= 1e-7)
+    tp = np.clip(((xy[:, 0] - ax) * rx + (xy[:, 1] - ay) * ry) / L2, 0.0, 1.0)
+    d = np.hypot(ax + tp * rx - xy[:, 0], ay + tp * ry - xy[:, 1])
+    if float(d.min()) <= 1e-7:
+        return True
+    # collinear overlap: the segment and a polyline edge share an interval or a point without sharing a vertex
+    cross = np.abs(rx * (py - ay) - ry * (px - ax)) / np.sqrt(L2)
+    cross_q = np.abs(rx * (qy - ay) - ry * (qx - ax)) / np.sqrt(L2)
+    coll = (cross <= 1e-7) & (cross_q <= 1e-7)
+    if bool(coll.any()):
+        ta = ((px - ax) * rx + (py - ay) * ry) / L2
+        tb = ((qx - ax) * rx + (qy - ay) * ry) / L2
+        if bool((coll & (np.maximum(ta, tb) >= -1e-9) & (np.minimum(ta, tb) <= 1 + 1e-9)).any()):
             return True
     return False
 

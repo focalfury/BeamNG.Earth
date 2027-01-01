@@ -646,6 +646,68 @@ class UsCenterlineCrossingTest(unittest.TestCase):
                     self.assertGreaterEqual(d, float(r['width']) / 2.0 - 0.6,
                                             "curb/gutter runs into the side street at %s (%.2f m from its centre)" % (key, d))
 
+    def test_production_segment_guard_collinear_overlap_and_touching(self):
+        hit = roads._us_seg_hits_polyline
+
+        def xy(*pts):
+            return np.array(pts, np.float64)
+        # exact MYE-222 reviewer case: collinear overlap with no shared endpoint
+        self.assertTrue(hit([0.0, 0.0], [10.0, 0.0], xy((2.0, 0.0), (8.0, 0.0))),
+                        "collinear overlap along the polyline was not detected")
+        # reversed direction, polyline edge crossing an endpoint inside, segment inside one polyline edge
+        self.assertTrue(hit([10.0, 0.0], [0.0, 0.0], xy((2.0, 0.0), (8.0, 0.0))))
+        self.assertTrue(hit([0.0, 0.0], [10.0, 0.0], xy((-5.0, 0.0), (2.0, 0.0))))
+        self.assertTrue(hit([2.0, 0.0], [8.0, 0.0], xy((0.0, 0.0), (10.0, 0.0))))
+        # endpoint contact (shared endpoint, single-point touching, T-junction endpoint on interior)
+        self.assertTrue(hit([0.0, 0.0], [10.0, 0.0], xy((10.0, 0.0), (20.0, 0.0))))
+        self.assertTrue(hit([0.0, 0.0], [5.0, 0.0], xy((5.0, 0.0), (8.0, 0.0))))
+        self.assertTrue(hit([5.0, 0.0], [5.0, 3.0], xy((0.0, 0.0), (10.0, 0.0))))
+        # degenerate point segment on/off the polyline
+        self.assertTrue(hit([3.0, 0.0], [3.0, 0.0], xy((0.0, 0.0), (10.0, 0.0))))
+        # clearly non-touching: parallel offset, collinear gap, 1 mm offset, point off the line
+        self.assertFalse(hit([0.0, 0.5], [10.0, 0.5], xy((2.0, 0.0), (8.0, 0.0))))
+        self.assertFalse(hit([0.0, 0.0], [1.0, 0.0], xy((2.0, 0.0), (8.0, 0.0))))
+        self.assertFalse(hit([0.0, 0.0], [10.0, 0.0], xy((2.0, 0.001), (8.0, 0.001))))
+        self.assertFalse(hit([3.0, 0.5], [3.0, 0.5], xy((0.0, 0.0), (10.0, 0.0))))
+
+    def test_snap_corner_refuses_snap_along_a_street_centreline(self):
+        # snap segment [0,0]->[3,0] lies along another paved street's centre line [[0.5,0],[2.5,0]]
+        # without sharing an endpoint: the production guard must refuse the snap
+        w = 0.3
+        runs = [{"fid": "A", "side": 1,
+                 "pts": np.array([[3.0, w / 2, 0.0], [20.0, w / 2, 0.0]], np.float64),
+                 "w": w, "j": (True, True)}]
+        corner = {"arc": np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]], np.float64),
+                  "inward": np.array([[1.0, 0.0], [0.0, 1.0]]),
+                  "outer": [[0.0, 0.0, 0.0], [0.5, 0.5, 0.0], [1.0, 1.0, 0.0]],
+                  "road_sides": (("A", 1), ("B", 1))}
+        centerline = [("X", np.array([[0.5, 0.0], [2.5, 0.0]], np.float64))]
+        before = corner["arc"][0, :2].copy()
+        roads._us_snap_corners([corner], runs, road_lines=centerline)
+        moved = float(np.hypot(*(corner["arc"][0, :2] - before)))
+        self.assertLessEqual(moved, 1e-9, "corner arc end snapped along a street centre line (%.2f m)" % moved)
+
+    def test_bend_outer_refuses_arc_along_a_street_centreline(self):
+        import math
+        from types import SimpleNamespace
+
+        def spec():
+            return SimpleNamespace(width=10.0, walk=1.5, kind="paved", cls="residential", link=False,
+                                   oneway=False, kmh=None, sides=None, urban=True, surf="asphalt")
+        a_pts = np.array([[-25.0, 0.0, 0.0], [0.0, 0.0, 0.0]], np.float64)
+        th = math.radians(25.0)
+        b_pts = np.array([[0.0, 0.0, 0.0], [25.0 * math.cos(th), 25.0 * math.sin(th), 0.0]], np.float64)
+        # the side +1 mitre arc's first segment is y=5, x=0..~-1.11; this street's edge lies along it
+        c_pts = np.array([[-0.2, 5.0, 0.0], [-0.9, 5.0, 0.0]], np.float64)
+        sa, sb, sc = spec(), spec(), spec()
+        rows = [("A", sa, a_pts, 0.0), ("B", sb, b_pts, 0.0), ("C", sc, c_pts, 0.0)]
+        seen = {"A": (None, 0, sa), "B": (None, 0, sb), "C": (None, 0, sc)}
+        states = {"A": {1: "FULL", -1: "FULL"}, "B": {1: "FULL", -1: "FULL"},
+                  "C": {1: "NONE", -1: "NONE"}}
+        out = roads._us_bend_outer(rows, seen, states, {"A", "B"}, [])
+        self.assertEqual([o["sides"] for o in out], [(("A", -1), ("B", -1))],
+                         "bend outer join was made along the other street's centre line")
+
     def test_snap_corner_never_jumps_across_a_street_to_far_run_end(self):
         # a corner arc end on one side of a street, whose run has no local end, must not snap to a run end ~11 m away
         # on the other side of the street (12 m was accepted once: Via Del Palmar x Via Marwah, MYE-221)
