@@ -1421,7 +1421,19 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
     bound leaves the curb ending at the corner as on the base (Via Brumosa x Via Azafran 15 -> 12.5 m).
     The bend mitre and slab back edge are the arc's own offset (no far line crossing, fold or spike), a sharp turn
     left in a snapped US corner arc is softened, and a US sidewalk/kerb line offset around a tight bend is
-    unself-intersected (the loop dropped at its crossing) so it stays out of the road. The ground-paint and road-mask corner-fill
+    unself-intersected (the loop dropped at its crossing) so it stays out of the road. Every US join/move step
+    that touches a curb, sidewalk or gutter edge now also checks the street-centre-line invariant, including
+    sidewalk backs and both gutter-strip edges: the corner-gutter tie and the across-node gutter connector
+    refuse a segment that would cross or touch any paved street centre line (or put its strip edges more than
+    1 m into pavement), leaving the gutter ending as on the base; bend joins whose offset lines cross inside
+    both runs (which would overshoot and cross after extension) and same-state width steps above 0.75 m are
+    refused; run/gutter extensions check street crossings and refuse an extension that would overlap another
+    piece of the same line; corner snapping rolls back any new street crossing; and a US-only cleanup trims
+    crossing or parallel-double (<= 0.35 m over >= 2 m) curb/back runs and gutter pieces to one shared point
+    (or drops a duplicate copy entirely). Real fixtures cover Portland's narrow-street gutters and gutter
+    ends, Via Brumosa x Via Azafran's gutter end, the Phoenix bend and both Seattle width-change spots, and
+    `tools/us_curbs_counts.py` counts Portland, Seattle, Phoenix and Village Center Dr (base vs head, with
+    all-edge centre-line crossings, overlap faults, no-curb sides and gutter-at-spot depth). The ground-paint and road-mask corner-fill
     paths (`surface.paint_roads` / `corner_pads` / `road_mask`, `paintlist`) pass the tile's country down
     so the same curb-return fill polygons are painted into the ground when `ROADS_IN_GROUND=1` (non-US
     tiles keep the legacy pads). Non-US output is unchanged (AU keeps its first branch, 0.10 m height and

@@ -499,16 +499,146 @@ def _fy_seg_hits(a, b, xy):
 def _fy_polys(walks, chunks):
     out = []
     for w in walks:
-        if 'corner' in w:
-            out.append(('curb', np.asarray(w['corner']['arc'], np.float64)[:, :2]))
-        elif 'pts' in w:
-            curb, _o = sidewalks.run_geometry(np.asarray(w['pts'], np.float64), w['side'], w['w'],
-                                              w.get('end_n') if sidewalks.V2 else None)
-            out.append(('curb', np.asarray(curb, np.float64)[:, :2]))
+        for kind, line in _fy_edges(w):
+            out.append((kind, np.asarray(line, np.float64)[:, :2]))
     for ch in chunks:
         if ch.get('m') == 'gutter1':
-            out.append(('gutter', np.asarray(ch['n'], np.float64)[:, :2]))
+            arr = np.asarray(ch['n'], np.float64)[:, :2]
+            if len(arr) < 2:
+                continue
+            out.append(('gutter', arr))
+            nrm = sidewalks.normals_2d(arr)
+            half = float(ch.get('w', 0.5)) / 2.0
+            out.append(('gutter_edge_a', arr + nrm * half))
+            out.append(('gutter_edge_b', arr - nrm * half))
     return out
+
+
+def _fy_piece_edges(walks, chunks):
+    """(key, kind, polyline) for every curb/back edge and gutter centreline, with one identity per piece."""
+    out = []
+    for wi, w in enumerate(walks):
+        if 'corner' in w:
+            c = w['corner']
+            rs = c.get('road_sides')
+            key = ('corner', wi, tuple((str(a), int(b)) for a, b in rs) if rs else ())
+            out.append((key, 'curb', np.asarray(c['arc'], np.float64)[:, :2]))
+            out.append((key, 'back', np.asarray(c['outer'], np.float64)[:, :2]))
+        elif 'pts' in w:
+            key = ('run', wi, str(w.get('fid')), int(w['side']), round(float(w['w']), 2))
+            curb, o = sidewalks.run_geometry(np.asarray(w['pts'], np.float64), w['side'], w['w'],
+                                             w.get('end_n') if sidewalks.V2 else None)
+            curb = np.asarray(curb, np.float64)[:, :2]
+            out.append((key, 'curb', curb))
+            out.append((key, 'back', curb + w['w'] * o))
+    for gi, ch in enumerate(chunks):
+        if ch.get('m') != 'gutter1':
+            continue
+        key = ('gutter', gi)
+        arr = np.asarray(ch['n'], np.float64)[:, :2]
+        out.append((key, 'gutter', arr))
+    return out
+
+
+def _fy_proper_crossing(a, b):
+    a = np.asarray(a, np.float64)[:, :2]
+    b = np.asarray(b, np.float64)[:, :2]
+    for i in range(len(a) - 1):
+        p, p2 = a[i], a[i + 1]
+        d1 = p2 - p
+        if abs(float(d1[0])) + abs(float(d1[1])) < 1e-12:
+            continue
+        for j in range(len(b) - 1):
+            r, r2 = b[j], b[j + 1]
+            d2 = r2 - r
+            den = float(d1[0] * d2[1] - d1[1] * d2[0])
+            if abs(den) < 1e-12:
+                continue
+            dx, dy = r[0] - p[0], r[1] - p[1]
+            u = (dx * d2[1] - dy * d2[0]) / den
+            v = (dx * d1[1] - dy * d1[0]) / den
+            if 1e-4 < u < 1.0 - 1e-4 and 1e-4 < v < 1.0 - 1e-4:
+                return p + u * d1
+    return None
+
+
+def _fy_parallel_double(a, b, tol=0.35, min_run=2.0, step=0.25):
+    A = _fy_densify(a, step)
+    B = _fy_densify(b, step)
+    if len(A) < 2 or len(B) < 2:
+        return 0.0
+    best = run = 0.0
+    for q in A:
+        if float(np.min(np.hypot(B[:, 0] - q[0], B[:, 1] - q[1]))) <= tol:
+            run += step
+            best = max(best, run)
+        else:
+            run = 0.0
+    return best
+
+
+def _fy_overlap_faults(walks, chunks, center=None, radius=None):
+    """Proper crossings or parallel-double runs (<=0.35 m over >=2 m) between different curb/back pieces and
+    between different gutter pieces (deliberate curb/back of one piece and curb/gutter touching excluded)."""
+    edges = _fy_piece_edges(walks, chunks)
+    if center is not None and radius is not None:
+        c = np.asarray(center, np.float64)[:2]
+        edges = [(k, kind, xy) for k, kind, xy in edges
+                 if len(xy) >= 2 and float(np.min(np.hypot(xy[:, 0] - c[0], xy[:, 1] - c[1]))) <= radius]
+    faults = []
+    for i in range(len(edges)):
+        ka, kind_a, a = edges[i]
+        if kind_a == 'gutter':
+            continue
+        for j in range(i + 1, len(edges)):
+            kb, kind_b, b = edges[j]
+            if kind_b == 'gutter' or ka == kb or kind_a != kind_b:
+                continue
+            if ka[0] == 'corner' and kb[0] == 'corner':
+                continue  # kernel corner returns of two adjacent junctions on one short street (base V2 too)
+            X = _fy_proper_crossing(a, b)
+            if X is not None:
+                faults.append(('cross', kind_a, ka[2:] if len(ka) > 2 else ka, kb[2:] if len(kb) > 2 else kb,
+                               [round(float(X[0]), 1), round(float(X[1]), 1)]))
+            L = _fy_parallel_double(a, b)
+            if L >= 2.0:
+                faults.append(('double', kind_a, round(L, 1), ka[2:] if len(ka) > 2 else ka,
+                               kb[2:] if len(kb) > 2 else kb))
+    gs = [(k, xy) for k, kind, xy in edges if kind == 'gutter' and len(xy) >= 2]
+    for i in range(len(gs)):
+        for j in range(i + 1, len(gs)):
+            X = _fy_proper_crossing(gs[i][1], gs[j][1])
+            if X is not None:
+                faults.append(('gutter_cross', gs[i][0], gs[j][0], [round(float(X[0]), 1), round(float(X[1]), 1)]))
+            L = _fy_parallel_double(gs[i][1], gs[j][1])
+            if L >= 2.0:
+                faults.append(('gutter_double', round(L, 1), gs[i][0], gs[j][0]))
+    return faults
+
+
+def _fy_gutter_end_max_depth(chunks, rows, center, radius):
+    """Deepest gutter centreline/edge point at any gutter chunk end within radius of center inside pavement."""
+    pav = _fy_pavement_segments(rows)
+    c = np.asarray(center, np.float64)[:2]
+    best = 0.0
+    at = None
+    for ch in chunks:
+        if ch.get('m') != 'gutter1':
+            continue
+        lines = _fy_gutter_lines(ch)
+        arr = np.asarray(ch['n'], np.float64)[:, :2]
+        if len(arr) < 2:
+            continue
+        for end in (arr[0], arr[-1]):
+            if float(np.hypot(*(end - c))) > radius:
+                continue
+            for kind, line in lines:
+                for q in _fy_densify(line, 0.05):
+                    dep, k = _fy_pavement_depth(q, pav)
+                    if dep > best:
+                        best = dep
+                        at = (kind, [round(float(q[0]), 1), round(float(q[1]), 1)], k)
+    return best, at
 
 
 def _fy_centerlines(rows):
@@ -559,7 +689,8 @@ class UsCenterlineCrossingTest(unittest.TestCase):
         fx = DXFIX[key]
         rs = fx['roads']
         base = geodesy.EnuFrame(fx['lat'], fx['lon'], 0.0)
-        la0, lo0, _ = base.enu_to_geodetic(-128.0, -128.0, 0.0)
+        _off = fx.get('off', (-128.0, -128.0))
+        la0, lo0, _ = base.enu_to_geodetic(float(_off[0]), float(_off[1]), 0.0)
         frame = geodesy.EnuFrame(float(la0), float(lo0), 0.0)
         coords, part_off, ring_off, coord_off = [], [0], [0], [0]
         for r in rs:
@@ -600,24 +731,51 @@ class UsCenterlineCrossingTest(unittest.TestCase):
             p = np.array([frame.geodetic_to_enu(y, x, 0.0)[:2] for x, y in r['ll']], np.float64)
             in_lines.append(p)
 
-        def urban_fn(la, lo):
-            la = np.asarray(la, np.float64)
-            lo = np.asarray(lo, np.float64)
-            e, nn, _u = frame.geodetic_to_enu(la, lo, np.zeros(la.shape))
-            pts = np.c_[e, nn]
-            ok = np.zeros(len(pts), bool)
-            for p in in_lines:
-                for qi, q in enumerate(pts):
-                    if ok[qi]:
-                        continue
+        if fx.get('per_road_urban'):
+            road_lines = []
+            for r in rs:
+                p = np.array([frame.geodetic_to_enu(y, x, 0.0)[:2] for x, y in r['ll']], np.float64)
+                road_lines.append((p, bool(r['urban'])))
+
+            def urban_fn(la, lo):
+                la = np.asarray(la, np.float64)
+                lo = np.asarray(lo, np.float64)
+                e, nn, _u = frame.geodetic_to_enu(la, lo, np.zeros(la.shape))
+                pts = np.c_[e.ravel(), nn.ravel()]
+                best = np.full(len(pts), 1e9)
+                val = np.zeros(len(pts), bool)
+                for p, urb in road_lines:
+                    dmin = np.full(len(pts), 1e9)
                     for k in range(len(p) - 1):
-                        ab = p[k + 1] - p[k]
+                        a, b = p[k], p[k + 1]
+                        ab = b - a
                         L2 = float(ab @ ab)
-                        t = 0.0 if L2 <= 1e-12 else float(np.clip(((q - p[k]) @ ab) / L2, 0.0, 1.0))
-                        if float(np.hypot(*(q - (p[k] + t * ab)))) <= 31.0:
-                            ok[qi] = True
-                            break
-            return ok
+                        t = np.zeros(len(pts)) if L2 <= 1e-12 else np.clip(((pts - a) @ ab) / L2, 0.0, 1.0)
+                        q = a + t[:, None] * ab
+                        dmin = np.minimum(dmin, np.hypot(pts[:, 0] - q[:, 0], pts[:, 1] - q[:, 1]))
+                    upd = dmin < best
+                    best[upd] = dmin[upd]
+                    val[upd] = urb
+                return val.reshape(la.shape)
+        else:
+            def urban_fn(la, lo):
+                la = np.asarray(la, np.float64)
+                lo = np.asarray(lo, np.float64)
+                e, nn, _u = frame.geodetic_to_enu(la, lo, np.zeros(la.shape))
+                pts = np.c_[e, nn]
+                ok = np.zeros(len(pts), bool)
+                for p in in_lines:
+                    for qi, q in enumerate(pts):
+                        if ok[qi]:
+                            continue
+                        for k in range(len(p) - 1):
+                            ab = p[k + 1] - p[k]
+                            L2 = float(ab @ ab)
+                            t = 0.0 if L2 <= 1e-12 else float(np.clip(((q - p[k]) @ ab) / L2, 0.0, 1.0))
+                            if float(np.hypot(*(q - (p[k] + t * ab)))) <= 31.0:
+                                ok[qi] = True
+                                break
+                return ok
 
         walks, rows = [], []
         chunks = roads.build_tile(frame, 0, 0, [feat], lambda la, lo: np.zeros(np.shape(la)), urban_fn,
@@ -635,13 +793,16 @@ class UsCenterlineCrossingTest(unittest.TestCase):
 
     def test_real_tile_fixtures_no_curb_or_gutter_crosses_a_town_street_centreline(self):
         for key in ("via_marwah", "75th", "tupelo", "buckeye", "paso_el_cid", "azafran_belleza",
-                    "brumosa_azafran", "brumosa_delpalmar", "camino_ventosa", "village_center"):
+                    "brumosa_azafran", "brumosa_delpalmar", "camino_ventosa", "village_center",
+                    "portland_crossing", "portland_mid", "portland_gutter_end", "brumosa_azafran_gutter",
+                    "phoenix_bend", "seattle_width_s1", "seattle_width_s2"):
             with self.subTest(spot=key):
                 _frame, _spot, walks, rows, chunks = self._build_fixture(key)
                 polys = _fy_polys(walks, chunks)
                 self.assertTrue(polys, "fixture built no curb/gutter geometry")
                 bad = _fy_crossings(polys, _fy_centerlines(rows))
-                self.assertEqual(bad, [], "curb/gutter crosses a town street centreline at %s: %r" % (key, bad))
+                self.assertEqual(bad, [], "curb/gutter/sidewalk edge crosses a town street centreline at %s: %r"
+                                 % (key, bad))
 
     def test_real_fixture_curb_stops_at_side_street_opening(self):
         for key in ("75th", "tupelo", "buckeye"):
@@ -657,6 +818,41 @@ class UsCenterlineCrossingTest(unittest.TestCase):
                     d = _fy_min_dist_to_line(polys, line)
                     self.assertGreaterEqual(d, float(r['width']) / 2.0 - 0.6,
                                             "curb/gutter runs into the side street at %s (%.2f m from its centre)" % (key, d))
+
+    def test_portland_narrow_street_gutters_and_reported_gutter_ends(self):
+        for key in ("portland_crossing", "portland_mid", "portland_gutter_end", "brumosa_azafran_gutter"):
+            with self.subTest(spot=key):
+                _frame, spot, walks, rows, chunks = self._build_fixture(key)
+                self.assertTrue(any(ch.get("m") == "gutter1" for ch in chunks),
+                                "fixture built no gutter geometry at %s" % key)
+                faults = _fy_overlap_faults(walks, chunks, spot, 45.0)
+                self.assertEqual(faults, [], "overlapping/crossing curb or gutter pieces at %s: %r"
+                                 % (key, faults[:5]))
+                dep, at = _fy_gutter_end_max_depth(chunks, rows, spot, 30.0)
+                self.assertLessEqual(dep, 1.0,
+                                     "gutter end %.3f m inside pavement at %s: %r" % (dep, key, at))
+
+    def test_phoenix_bend_and_seattle_width_changes_no_overlap_crossing_or_overshoot(self):
+        for key in ("phoenix_bend", "seattle_width_s1", "seattle_width_s2"):
+            with self.subTest(spot=key):
+                _frame, spot, walks, rows, chunks = self._build_fixture(key)
+                faults = _fy_overlap_faults(walks, chunks, spot, 45.0)
+                self.assertEqual(faults, [], "overlapping/crossing/overshooting curb or gutter pieces at %s: %r"
+                                 % (key, faults[:5]))
+                # any two curb or gutter piece ends that come to the same join must share one point (no sticking
+                # out past the meeting point); parallel doubles/crossings above are the main fault kind
+                dep, at = _fy_gutter_end_max_depth(chunks, rows, spot, 25.0)
+                self.assertLessEqual(dep, 1.0,
+                                     "gutter end %.3f m inside pavement at %s: %r" % (dep, key, at))
+
+    def test_portland_synthetic_gutter_tie_refuses_to_cross_a_narrow_street(self):
+        # direct property: a gutter centreline / strip edge may never cross any town street centreline
+        self.assertTrue(roads._us_gutter_crosses_streets(
+            np.array([[0.0, 0.0], [10.0, 0.0]], np.float64),
+            [("side", np.array([[5.0, -5.0], [5.0, 5.0]], np.float64))]))
+        self.assertFalse(roads._us_gutter_crosses_streets(
+            np.array([[0.0, 1.0], [10.0, 1.0]], np.float64),
+            [("side", np.array([[5.0, -5.0], [5.0, -0.5]], np.float64))]))
 
     def test_production_segment_guard_collinear_overlap_and_touching(self):
         hit = roads._us_seg_hits_polyline
@@ -759,7 +955,8 @@ class UsCenterlineCrossingTest(unittest.TestCase):
         self.assertEqual(bad, [], "curb/gutter crosses a centre line in the T junction: %r" % (bad,))
         side_line = np.array([[120.0, 120.0], [240.0, 120.0]], np.float64)
         d = _fy_min_dist_to_line(polys, side_line)
-        self.assertGreaterEqual(d, 9.0 / 2.0 - 0.6, "curb/gutter runs into the side street opening (%.2f m)" % d)
+        self.assertGreaterEqual(d, 9.0 / 2.0 - 0.6 - roads.GUTTER["w"] / 2.0,
+                            "curb/gutter runs into the side street opening (%.2f m)" % d)
         # far side continues on across the node (west curb at x = 115)
         self.assertLessEqual(_fy_min_dist_to_line(polys, np.array([[115.0, 120.0], [115.0, 120.0]])), 0.6,
                              "far-side curb is open across the T junction")
@@ -786,7 +983,8 @@ class UsCenterlineCrossingTest(unittest.TestCase):
         self.assertEqual(bad, [], "curb/gutter crosses the out-of-scope side street: %r" % (bad,))
         side_line = np.array([[80.0, 120.0], [220.0, 120.0]], np.float64)
         d = _fy_min_dist_to_line(polys, side_line)
-        self.assertGreaterEqual(d, 9.0 / 2.0 - 0.6, "curb/gutter runs into the side street opening (%.2f m)" % d)
+        self.assertGreaterEqual(d, 9.0 / 2.0 - 0.6 - roads.GUTTER["w"] / 2.0,
+                            "curb/gutter runs into the side street opening (%.2f m)" % d)
         self.assertLessEqual(_fy_min_dist_to_line(polys, np.array([[75.0, 120.0], [75.0, 120.0]])), 0.6,
                              "far-side curb is open across the T junction")
 

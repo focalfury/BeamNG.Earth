@@ -13,6 +13,7 @@ ap.add_argument('--live-tags', action='store_true')
 ap.add_argument('--live-osm-xml', default=None)
 ap.add_argument('--live-osm-fetched-utc', default=None)
 ap.add_argument('--live-osm-bbox', default='-117.778,33.882,-117.770,33.891')
+ap.add_argument('--only', default=None, help='comma-separated city names to run (default all)')
 a = ap.parse_args()
 sys.path.insert(0, os.path.join(os.path.abspath(a.code), 'server'))
 import mapdata, netfetch, mapcells, geodesy, roads, surface, sidewalks, islands
@@ -125,8 +126,13 @@ def tile_keys(frame, tx, ty, margin=0):
 
 CITIES = [
     ('yorba-linda', 33.8850, -117.7735, [(-1, -1), (0, -1), (-1, 0), (0, 0), (-1, 1), (0, 1), (-1, 2), (0, 2)]),
+    ('yorba-village-center', 33.889539, -117.776904, [(0, 0)]),
     ('naperville', 41.762917, -88.144418, [(-1, 0), (0, 0), (-1, 1), (0, 1)]),
     ('naperville-modaff', 41.74875, -88.14774, [(-1, -1), (0, -1), (-1, 0), (0, 0), (-1, 1), (0, 1)]),
+    ('portland', 45.5250, -122.6760, [(-1, 0), (0, 0), (-1, 1), (0, 1), (1, 1), (0, -1), (1, -1), (1, 0)]),
+    ('seattle', 47.6563, -122.3193, [(-1, -1), (-1, 0), (0, -1), (0, 0),
+                                     (1, 0), (1, 1), (0, 1), (2, 1)]),
+    ('phoenix', 33.497820, -112.102086, [(0, 0)]),
 ]
 
 PAVE_CLASSES = {"residential", "living_street", "unclassified", "tertiary", "secondary", "primary", "trunk"}
@@ -139,6 +145,15 @@ ROUND4_SPOTS = [
     ('Via Brumosa at Via Azafran (west side)', 33.885452, -117.774387),
     ('Via Brumosa at Via Del Palmar', 33.887897, -117.773737),
     ('Camino De Los Cantos at Via Ventosa', 33.889437, -117.772678),
+    ('Village Center Dr (33.889539,-117.776904)', 33.889539, -117.776904),
+    ('Portland Ankeny narrow street A', 45.524401, -122.678514),
+    ('Portland Ankeny narrow street B', 45.524509, -122.678518),
+    ('Portland SW Ankeny at SW 4th', 45.522553, -122.674011),
+    ('Portland NW 4th / NW Hoyt gutter end', 45.527405, -122.674546),
+    ('Via Brumosa x Via Azafran gutter end', 33.885438, -117.774504),
+    ('Phoenix N 20th Ave / W Heatherbrae bend', 33.497820, -112.102086),
+    ('Seattle Pasadena Place width change', 47.654901, -122.321975),
+    ('Seattle 11th Ave / Eastlake width change', 47.657730, -122.316630),
 ]
 
 # Dan's reported curb-across-roadway spots (MYE-221), for the per-spot regression count.
@@ -148,6 +163,26 @@ REPORTED_SPOTS = [
     ('Modaff Road at 75th Street (south carriageway)', 41.74791, -88.14775),
     ('Modaff Road at Tupelo Drive', 41.74875, -88.14774),
     ('Modaff Road at Buckeye Drive', 41.74966, -88.14772),
+    ('Village Center Dr (33.889539,-117.776904)', 33.889539, -117.776904),
+    ('Portland Ankeny narrow street A', 45.524401, -122.678514),
+    ('Portland Ankeny narrow street B', 45.524509, -122.678518),
+    ('Portland SW Ankeny at SW 4th', 45.522553, -122.674011),
+    ('Portland NW 4th / NW Hoyt gutter end', 45.527405, -122.674546),
+    ('Via Brumosa x Via Azafran gutter end', 33.885438, -117.774504),
+    ('Phoenix N 20th Ave / W Heatherbrae bend', 33.497820, -112.102086),
+    ('Seattle Pasadena Place width change', 47.654901, -122.321975),
+    ('Seattle 11th Ave / Eastlake width change', 47.657730, -122.316630),
+]
+
+GUTTER_SPOTS = [
+    ('Portland Ankeny narrow street A', 45.524401, -122.678514),
+    ('Portland Ankeny narrow street B', 45.524509, -122.678518),
+    ('Portland SW Ankeny at SW 4th', 45.522553, -122.674011),
+    ('Portland NW 4th / NW Hoyt gutter end', 45.527405, -122.674546),
+    ('Via Brumosa x Via Azafran gutter end', 33.885438, -117.774504),
+    ('Phoenix N 20th Ave / W Heatherbrae bend', 33.497820, -112.102086),
+    ('Seattle Pasadena Place width change', 47.654901, -122.321975),
+    ('Seattle 11th Ave / Eastlake width change', 47.657730, -122.316630),
 ]
 
 
@@ -216,22 +251,33 @@ def count_centerline_crossings(frame, walks_all, chunks_all, rows_all, in_scope_
                     continue
                 if any(str(f) not in in_scope_fids for f, s in rs):
                     continue
-                polys.append(('curb', {'kind': 'corner', 'sides': [str(f) + ':' + str(int(s)) for f, s in rs],
-                                       'tile': [tx, ty]}, np.asarray(c['arc'], np.float64)[:, :2]))
+                meta = {'kind': 'corner', 'sides': [str(f) + ':' + str(int(s)) for f, s in rs],
+                        'tile': [tx, ty]}
+                polys.append(('curb', meta, np.asarray(c['arc'], np.float64)[:, :2]))
+                polys.append(('sidewalk_back', meta, np.asarray(c['outer'], np.float64)[:, :2]))
             elif 'pts' in w:
                 if str(w.get('fid')) not in in_scope_fids:
                     continue
-                curb, _o = sidewalks.run_geometry(np.asarray(w['pts'], np.float64), w['side'], w['w'],
-                                                   w.get('end_n') if sidewalks.V2 else None)
-                polys.append(('curb', {'kind': 'run', 'sides': [str(w.get('fid')) + ':' + str(int(w['side']))],
-                                       'w': w.get('w'), 'kerb_only': bool(w.get('kerb_only')), 'tile': [tx, ty]},
-                              np.asarray(curb, np.float64)[:, :2]))
+                curb, o = sidewalks.run_geometry(np.asarray(w['pts'], np.float64), w['side'], w['w'],
+                                                 w.get('end_n') if sidewalks.V2 else None)
+                meta = {'kind': 'run', 'sides': [str(w.get('fid')) + ':' + str(int(w['side']))],
+                        'w': w.get('w'), 'kerb_only': bool(w.get('kerb_only')), 'tile': [tx, ty]}
+                curb = np.asarray(curb, np.float64)[:, :2]
+                polys.append(('curb', meta, curb))
+                polys.append(('sidewalk_back', meta, curb + w['w'] * o))
     for tx, ty, box, chunks in chunks_all:
         for ch in chunks:
             if ch.get('m') != 'gutter1':
                 continue
-            polys.append(('gutter', {'kind': 'gutter', 'tile': [tx, ty]},
-                          np.asarray(ch['n'], np.float64)[:, :2]))
+            arr = np.asarray(ch['n'], np.float64)[:, :2]
+            if len(arr) < 2:
+                continue
+            meta = {'kind': 'gutter', 'tile': [tx, ty]}
+            polys.append(('gutter', meta, arr))
+            nrm = sidewalks.normals_2d(arr)
+            half = float(ch.get('w', 0.5)) / 2.0
+            polys.append(('gutter_edge_a', meta, arr + nrm * half))
+            polys.append(('gutter_edge_b', meta, arr - nrm * half))
     events, seen = [], set()
     for kind, meta, xy in polys:
         for j in range(len(xy) - 1):
@@ -263,41 +309,178 @@ def count_centerline_crossings(frame, walks_all, chunks_all, rows_all, in_scope_
 
 
 
+def _proper_cross_count(a, b):
+    a = np.asarray(a, np.float64)[:, :2]
+    b = np.asarray(b, np.float64)[:, :2]
+    for i in range(len(a) - 1):
+        p, p2 = a[i], a[i + 1]
+        d1 = p2 - p
+        if abs(float(d1[0])) + abs(float(d1[1])) < 1e-12:
+            continue
+        for j in range(len(b) - 1):
+            r, r2 = b[j], b[j + 1]
+            d2 = r2 - r
+            den = float(d1[0] * d2[1] - d1[1] * d2[0])
+            if abs(den) < 1e-12:
+                continue
+            dx, dy = r[0] - p[0], r[1] - p[1]
+            u = (dx * d2[1] - dy * d2[0]) / den
+            v = (dx * d1[1] - dy * d1[0]) / den
+            if 1e-4 < u < 1.0 - 1e-4 and 1e-4 < v < 1.0 - 1e-4:
+                return p + u * d1
+    return None
+
+
+def _dens_edge(xy, step=0.25):
+    p = np.asarray(xy, np.float64)[:, :2]
+    out = [p[0]]
+    for a, b in zip(p[:-1], p[1:]):
+        L = float(np.hypot(*(b - a)))
+        n = max(1, int(np.ceil(L / step)))
+        for k in range(1, n + 1):
+            out.append(a + (b - a) * (k / n))
+    return np.array(out, np.float64)
+
+
+def _double_len(a, b, tol=0.35, min_run=2.0, step=0.25):
+    A = _dens_edge(a, step)
+    B = _dens_edge(b, step)
+    best = run = 0.0
+    for q in A:
+        if float(np.min(np.hypot(B[:, 0] - q[0], B[:, 1] - q[1]))) <= tol:
+            run += step
+            best = max(best, run)
+        else:
+            run = 0.0
+    return best
+
+
+def count_overlap_faults(frame, walks_all, chunks_all, in_scope_fids):
+    """Crossing or parallel-double (<=0.35 m over >=2 m) curb/back pieces and gutter pieces near joins."""
+    cbs = []
+    for tx, ty, box, walks in walks_all:
+        for wi, w in enumerate(walks):
+            if 'corner' in w:
+                c = w['corner']
+                rs = c.get('road_sides')
+                if not rs or any(str(f) not in in_scope_fids for f, s in rs):
+                    continue
+                meta = {'kind': 'corner', 'sides': [str(f) + ':' + str(int(s)) for f, s in rs], 'tile': [tx, ty],
+                        'id': [tx, ty, wi]}
+                cbs.append(('curb', meta, np.asarray(c['arc'], np.float64)[:, :2]))
+                cbs.append(('sidewalk_back', meta, np.asarray(c['outer'], np.float64)[:, :2]))
+            elif 'pts' in w:
+                if str(w.get('fid')) not in in_scope_fids:
+                    continue
+                curb, o = sidewalks.run_geometry(np.asarray(w['pts'], np.float64), w['side'], w['w'],
+                                                 w.get('end_n') if sidewalks.V2 else None)
+                meta = {'kind': 'run', 'sides': [str(w.get('fid')) + ':' + str(int(w['side']))],
+                        'w': w.get('w'), 'kerb_only': bool(w.get('kerb_only')), 'tile': [tx, ty],
+                        'id': [tx, ty, wi]}
+                curb = np.asarray(curb, np.float64)[:, :2]
+                cbs.append(('curb', meta, curb))
+                cbs.append(('sidewalk_back', meta, curb + w['w'] * o))
+    gs = []
+    for tx, ty, box, chunks in chunks_all:
+        for ci, ch in enumerate(chunks):
+            if ch.get('m') != 'gutter1':
+                continue
+            arr = np.asarray(ch['n'], np.float64)[:, :2]
+            if len(arr) >= 2:
+                gs.append(({'kind': 'gutter', 'tile': [tx, ty], 'id': [tx, ty, ci]}, arr))
+    events = []
+
+    def add_ev(kind, meta, point, extra=None):
+        la, lo, _ = frame.enu_to_geodetic(float(point[0]), float(point[1]), 0.0)
+        ev = {**meta, 'fault': kind, 'point': [round(float(point[0]), 2), round(float(point[1]), 2)],
+              'lat': round(float(la), 6), 'lon': round(float(lo), 6)}
+        if extra:
+            ev.update(extra)
+        events.append(ev)
+
+    def ep_gap(a, b):
+        return min(float(np.hypot(*(p - q))) for p in (a[0], a[-1]) for q in (b[0], b[-1]))
+
+    for i in range(len(cbs)):
+        ki, mi, a = cbs[i]
+        for j in range(i + 1, len(cbs)):
+            kj, mj, b = cbs[j]
+            if kj != ki or mi['id'] == mj['id'] or mi['tile'] != mj['tile']:
+                continue
+            if ep_gap(a, b) > 3.0:
+                continue
+            X = _proper_cross_count(a, b)
+            if X is not None:
+                add_ev('cross', mi, X, {'other_kind': mj['kind'], 'other_sides': mj.get('sides')})
+            L = _double_len(a, b)
+            if L >= 2.0:
+                mid = a[len(a) // 2]
+                add_ev('double', mi, mid, {'other_kind': mj['kind'], 'other_sides': mj.get('sides'),
+                                           'run_m': round(L, 1)})
+    for i in range(len(gs)):
+        mi, a = gs[i]
+        for j in range(i + 1, len(gs)):
+            mj, b = gs[j]
+            if mi['tile'] != mj['tile'] or ep_gap(a, b) > 3.0:
+                continue
+            X = _proper_cross_count(a, b)
+            if X is not None:
+                add_ev('gutter_cross', mi, X)
+            L = _double_len(a, b)
+            if L >= 2.0:
+                mid = a[len(a) // 2]
+                add_ev('gutter_double', mi, mid, {'run_m': round(L, 1)})
+    spots = []
+    for name, sla, slo in REPORTED_SPOTS:
+        sx, sy, _z = frame.geodetic_to_enu(sla, slo, 0.0)
+        inside = any(b[0] <= sx <= b[2] and b[1] <= sy <= b[3] for _tx, _ty, b, _w in walks_all)
+        if not inside:
+            continue
+        near = [e for e in events if float(np.hypot(e['point'][0] - sx, e['point'][1] - sy)) <= 30.0]
+        spots.append({'name': name, 'lat': sla, 'lon': slo, 'overlap_faults_within_30m': len(near)})
+    return {'overlap_faults': len(events), 'overlap_fault_events': events,
+            'reported_spot_overlaps': spots}
+
+
 def _row_taper_widths(frame, rows_all, surf):
-    """{fid: tapered width array or None} for every row: the same road_tapers/taper_widths build_tile uses, so
-    the pavement check uses the road's actual drawn half width at each point (lane/joint tapers included)."""
-    out = {}
+    """{fid: tapered width array or None} for every row: the same road_tapers/taper_widths build_tile uses (with
+    the copies of a road across cells, joint_desc, as build_tile does), so the check uses the drawn half width."""
+    copies, tapers = {}, {}
     for _tx, _ty, _box, rows, cells in rows_all:
-        feat_of = {}
         for f in cells:
             if f is None:
                 continue
-            try:
-                cols = f.ids.tolist()
-            except Exception:
-                continue
-            for i, fid in enumerate(cols):
-                feat_of.setdefault(str(fid), (f, i))
-        tapers = {}
+            if id(f) not in tapers:
+                try:
+                    tapers[id(f)] = roads.road_tapers(f, surf.urban, None, False)
+                except Exception:
+                    tapers[id(f)] = None
+            for i, fid in enumerate(f.ids.tolist()):
+                copies.setdefault(str(fid), []).append((f, i))
+    out = {}
+    for _tx, _ty, _box, rows, _cells in rows_all:
         for fid, sp, pts, _lon in rows:
             k = str(fid)
             if k in out:
                 continue
             ws = None
-            fi = feat_of.get(k)
-            if fi is not None:
-                f, i = fi
+            cs = copies.get(k)
+            if cs:
                 try:
-                    if id(f) not in tapers:
-                        tapers[id(f)] = roads.road_tapers(f, surf.urban, None, False)
-                    tp = tapers[id(f)][i]
-                    tla, tlo, _z = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-                    ws = roads.taper_widths(float(sp.width), tp, tlo, tla)
+                    uniq, seen = [], set()
+                    for f, i in cs:
+                        key = (id(f), i)
+                        if key not in seen:
+                            seen.add(key)
+                            uniq.append((f, i))
+                    tp = roads.joint_desc(uniq, lambda f: roads.road_tapers(f, surf.urban, None, False))
+                    if tp:
+                        tla, tlo, _z = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+                        ws = roads.taper_widths(float(sp.width), tp, tlo, tla)
                 except Exception:
                     ws = None
             out[k] = ws
     return out
-
 
 def _pavement_arrays(rows_all, ws_map):
     """Unique paved street rows -> flat-ended segment arrays (A, B, half width, fid). All paved street classes,
@@ -509,13 +692,51 @@ def count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf):
         near = [e for e in events if float(np.hypot(e['point'][0] - sx, e['point'][1] - sy)) <= 30.0]
         spots.append({'name': name, 'lat': sla, 'lon': slo, 'intrusion_points_within_30m': len(near),
                       'max_depth_m': max([e['depth_m'] for e in near], default=0.0)})
+    gutter_spots = []
+    for name, sla, slo in GUTTER_SPOTS:
+        sx, sy, _z = frame.geodetic_to_enu(sla, slo, 0.0)
+        inside = any(box[0] <= sx <= box[2] and box[1] <= sy <= box[3] for _tx, _ty, box, _rs, _c in rows_all)
+        if not inside:
+            continue
+        pieces = 0
+        worst = 0.0
+        worst_at = None
+        over = 0
+        for _tx, _ty, _box, chunks in chunks_all:
+            for ch in chunks:
+                if ch.get('m') != 'gutter1':
+                    continue
+                arr = np.asarray(ch['n'], np.float64)[:, :2]
+                if len(arr) < 2:
+                    continue
+                if float(np.min(np.hypot(arr[:, 0] - sx, arr[:, 1] - sy))) > 30.0:
+                    continue
+                pieces += 1
+                nrm = sidewalks.normals_2d(arr)
+                pts = []
+                for ei in (0, -1):
+                    q = arr[ei]
+                    n = nrm[ei]
+                    pts.extend([q, q + 0.25 * n, q - 0.25 * n])
+                P = np.array(pts, np.float64)
+                dep, _kk = _pavement_depths(P, pav)
+                if len(dep) and float(dep.max()) > worst:
+                    worst = float(dep.max())
+                    la, lo, _z = frame.enu_to_geodetic(float(P[int(np.argmax(dep)), 0]),
+                                                       float(P[int(np.argmax(dep)), 1]), 0.0)
+                    worst_at = [round(float(la), 6), round(float(lo), 6)]
+                over += int(np.sum(dep > 1.0))
+        gutter_spots.append({'name': name, 'lat': sla, 'lon': slo, 'gutter_pieces_within_30m': pieces,
+                             'gutter_end_max_depth_m': round(worst, 4), 'gutter_end_at': worst_at,
+                             'gutter_end_points_over_1m': over})
     return {'pavement_intrusions': len(events), 'pavement_intrusion_events': events,
             'pavement_intrusion_points_over_1m': n_over,
             'pavement_intrusion_max_exact': max_exact_seen[0] if max_exact_seen[0] > -1e8 else -1e9,
             'pavement_intrusion_max_exact_at': max_exact_seen[1],
             'pavement_intrusion_max': round(max_seen[0], 4) if max_seen[0] > -1e8 else 0.0,
             'pavement_intrusion_max_at': max_seen[1],
-            'pavement_intrusion_spots': spots}
+            'pavement_intrusion_spots': spots,
+            'gutter_at_spots': gutter_spots}
 
 
 def junctions_from_rows(rows):
@@ -817,6 +1038,7 @@ def count_city(name, lat, lon, tiles, md, surf, live_ways=None, live_applied=Non
         return dict(sorted(Counter(d['category'] for d in det).items()))
     cross = count_centerline_crossings(frame, walks_all, chunks_all, rows_all, in_scope_fids)
     pave = count_pavement_intrusions(frame, walks_all, chunks_all, rows_all, surf)
+    ov = count_overlap_faults(frame, walks_all, chunks_all, in_scope_fids)
     res = {'city': name, 'tiles': tiles, 'junction_nodes': int(len(jnodes)),
            'in_scope_sides': total_sides, 'sides_no_curb': no_curb,
            'curb_ends_compared': len(curb_ends), 'loose_curb_ends_at_corners': curb_loose,
@@ -825,7 +1047,7 @@ def count_city(name, lat, lon, tiles, md, surf, live_ways=None, live_applied=Non
            'curb_loose_sample': [d['q'] for d in curb_det[:10]],
            'gutter_loose_sample': [d['q'] for d in gutter_det[:10]],
            'curb_loose_all': curb_det, 'gutter_loose_all': gutter_det,
-           **cross, **pave,
+           **cross, **pave, **ov,
            'seconds': round(time.time() - t0, 1)}
     print(json.dumps(res), flush=True)
     return res
@@ -852,7 +1074,10 @@ def main():
     except Exception:
         pass
     try:
+        only = set(x.strip() for x in a.only.split(',')) if a.only else None
         for name, lat, lon, tiles in CITIES:
+            if only is not None and name not in only:
+                continue
             out['cities'].append(count_city(name, lat, lon, tiles, md, surf, live_ways, live_applied, seen_feats))
         if live_ways is not None:
             out['osm_live_ways_applied'] = live_applied
