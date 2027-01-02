@@ -2028,5 +2028,115 @@ class UsRound9JoinFixTest(unittest.TestCase):
         self.assertIs(kept[1], c3, "a corner on another side must stay")
 
 
+class UsRound10KerblessCornersTest(unittest.TestCase):
+    """MYE-237 (MYE-206 round 10): a tile with a bare-curb street keeps every base kerbless rounded corner
+    (country-country and town-country) beside the new bare/bare kerb corners."""
+
+    def _build(self):
+        from test_roads import FRAME, LAT, features, flat
+        feat = features(
+            [[(10, 50), (60, 50), (80, 50)], [(60, 50), (60, 80)],
+             [(100, 180), (130, 180), (160, 180)], [(130, 140), (130, 180), (130, 220)],
+             [(170, 50), (210, 50), (230, 50)], [(210, 50), (210, 180)]],
+            ["residential"] * 6,
+            surfaces=[(i, "asphalt") for i in range(6)],
+            widths=[(i, 8.0) for i in range(6)],
+            ids=["bareA", "bareB", "ctryC", "ctryD", "townE", "ctryF"])
+        feat.attrs["osm_sidewalk"] = np.array(["right", "no", "", "", "no", ""], object)
+
+        def urban(la, lo):
+            return (np.asarray(la, np.float64) - LAT) * 111320.0 < 85.0
+
+        walks, rows = [], []
+        roads.build_tile(FRAME, 0, 0, [feat], flat, urban, walks=walks, roads_out=rows,
+                         country="US", left_hand=False)
+        return feat, walks, rows
+
+    @staticmethod
+    def _key(c):
+        return tuple(sorted((str(f), int(s)) for f, s in c["road_sides"]))
+
+    def test_base_kerbless_corners_kept_beside_bare_curb_corners(self):
+        feat, walks, rows = self._build()
+        entries = [(fid, feat, list(feat.ids).index(fid), sp) for fid, sp, _, _ in rows]
+        states, town = roads.us_side_states(entries, "US", False)
+        bare = {(fid, side) for fid, st in states.items() for side, v in st.items() if v == "BARE"}
+        self.assertIn(("bareA", 1), bare)
+        self.assertIn(("townE", 1), bare)
+
+        base_keys = {self._key(c) for c in roadcorners.find(rows)}
+        found = roadcorners.find(rows, bare_sides=bare)
+        found_keys = {self._key(c) for c in found}
+        cc = {k for k in base_keys if {f for f, _ in k} == {"ctryC", "ctryD"}}
+        tc = {k for k in base_keys if {f for f, _ in k} == {"townE", "ctryF"}}
+        self.assertEqual(len(cc), 4, "country-country base kerbless corners missing: %r" % sorted(base_keys))
+        self.assertEqual(len(tc), 2, "town-country base kerbless corners missing: %r" % sorted(base_keys))
+        self.assertTrue(cc | tc <= found_keys,
+                        "base kerbless rounded corner lost: %r" % sorted((cc | tc) - found_keys))
+
+        bare_key = (("bareA", 1), ("bareB", -1))
+        self.assertIn(bare_key, found_keys, "new bare-curb corner missing: %r" % sorted(found_keys))
+        self.assertNotIn(bare_key, base_keys)
+        built = {self._key(w["corner"]) for w in walks if "corner" in w and "kerb_only" in w}
+        self.assertIn(bare_key, built, "new bare-curb corner not built as a kerb-only corner: %r" % sorted(built))
+
+    def test_town_country_curb_ends_at_rounding_tangent(self):
+        feat, walks, rows = self._build()
+        entries = [(fid, feat, list(feat.ids).index(fid), sp) for fid, sp, _, _ in rows]
+        states, _town = roads.us_side_states(entries, "US", False)
+        bare = {(fid, side) for fid, st in states.items() for side, v in st.items() if v == "BARE"}
+        tc = [c for c in roadcorners.find(rows, bare_sides=bare)
+              if {str(f) for f, _ in c["road_sides"]} == {"townE", "ctryF"}]
+        self.assertEqual(len(tc), 2, "town-country rounded corners missing: %r" % (tc,))
+        tangents = []
+        for c in tc:
+            sides = [(str(f), int(s)) for f, s in c["road_sides"]]
+            i = 0 if sides[0][0] == "townE" else -1
+            tangents.append(np.asarray(c["arc"], np.float64)[i, :2])
+        runs = [w for w in walks if "pts" in w and str(w.get("fid")) == "townE" and int(w["side"]) == 1]
+        self.assertTrue(runs, "town side bare-kerb runs missing at the town-country corner")
+        lo, hi = min(float(t[0]) for t in tangents), max(float(t[0]) for t in tangents)
+        ends = []
+        for w in runs:
+            curb, _o = sidewalks.run_geometry(np.asarray(w["pts"], np.float64), w["side"], w["w"],
+                                              w.get("end_n") if sidewalks.V2 else None)
+            xy = curb[:, :2]
+            self.assertFalse(np.any((xy[:, 0] > lo + 0.02) & (xy[:, 0] < hi - 0.02)),
+                             "town curb sticks into the rounded corner/asphalt: %r" % xy.tolist())
+            ends.extend(((xy[0], w["caps"][0]), (xy[-1], w["caps"][1])))
+        for t in tangents:
+            d, cap = min(((float(np.hypot(*(q - t))), cap) for q, cap in ends), key=lambda e: e[0])
+            self.assertLessEqual(d, 0.02, "town curb does not end at the rounding tangent %r (nearest %.3f m)"
+                                 % (t.tolist(), d))
+            self.assertTrue(cap, "town curb end at the rounding tangent is not capped")
+
+    def test_equal_width_corner_outer_keeps_base_mitre_no_notch(self):
+        # Vista Circle, Marietta (33.9463473,-84.5307169), V2: the base corner's 2.5 m back edge has its middle at
+        # the mitre. Rewriting it at the arc's average offset moved it ~1.44 m inward (a notch in the back edge).
+        corner = {
+            "arc": np.array([[123.9891, 132.6513, -0.0026], [124.4343, 132.2385, -0.0026],
+                             [124.8313, 131.7792, -0.0026], [125.1752, 131.2788, -0.0026],
+                             [125.4619, 130.7436, -0.0026], [125.6879, 130.1801, -0.0026],
+                             [125.8503, 129.5951, -0.0026], [125.9473, 128.9957, -0.0026],
+                             [125.9777, 128.3893, -0.0025], [125.941, 127.7833, -0.0025],
+                             [125.8376, 127.1849, -0.0025], [125.6689, 126.6015, -0.0025],
+                             [125.437, 126.0402, -0.0025], [125.1445, 125.5079, -0.0025],
+                             [124.7953, 125.0111, -0.0024], [124.3935, 124.5558, -0.0024]], np.float64),
+            "inward": np.array([[-0.63843, -0.76968], [-0.71937, -0.69463], [-0.79155, -0.6111],
+                                [-0.85409, -0.52013], [-0.90621, -0.42282], [-0.94729, -0.32036],
+                                [-0.97683, -0.214], [-0.99447, -0.10503], [-0.99999, 0.00523],
+                                [-0.99332, 0.11541], [-0.97454, 0.2242], [-0.94389, 0.33025],
+                                [-0.90174, 0.43227], [-0.8486, 0.52903], [-0.78512, 0.61934],
+                                [-0.71153, 0.70265]], np.float64),
+            "outer": [[122.6146, 126.3125, 0.1351], [124.9095, 128.6398, 0.135],
+                      [122.393, 130.7271, 0.1349]],
+        }
+        before = [list(q) for q in corner["outer"]]
+        roads._us_smooth_corner_outer(corner)
+        self.assertTrue(np.allclose(corner["outer"], before, atol=1e-6),
+                        "equal-width base corner outer middle moved (notch): %r -> %r"
+                        % (before, corner["outer"]))
+
+
 if __name__ == "__main__":
     unittest.main()

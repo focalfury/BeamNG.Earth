@@ -103,8 +103,9 @@ def find(rows, bounds=None, rings=(), ground=False, bare_sides=None):
     edge_cuts): paved roads, neither with sidewalks; none on a roundabout ring (rings: their fids, roads.is_ring) or
     facing a traffic island (islands.find), none in a merge's gore. bounds: only the corners that may reach it.
     ground: the grading's (grade): no service roads' corners, the islands' not left out (their ground graded too).
-    bare_sides: US {(fid, side)} bare-kerb sides; candidates are roads with a bare side and only corners joining two
-    bare sides are kept (full+bare joins are junctions.find's)."""
+    bare_sides: US {(fid, side)} bare-kerb sides; candidates are roads with a bare side plus every road the base's
+    own test accepts, and a corner is kept when it joins two bare sides or when neither road has a sidewalk (the base's
+    kerbless corners; full+bare joins are junctions.find's)."""
     import roads
     import islands
     if not rows:
@@ -112,8 +113,13 @@ def find(rows, bounds=None, rings=(), ground=False, bare_sides=None):
     if bare_sides is None:
         ok = _candidate(rings, ground)
     else:
+        base_ok = _candidate(rings, ground)
+
         def ok(fid, sp):
-            # (US bare kerb sides: a road with a sidewalk on the other side joins its bare side here too)
+            # (US bare kerb sides: a road with a sidewalk on the other side joins its bare side here too; roads
+            # the base rounds keep their kerbless corners in this tile as well)
+            if base_ok(fid, sp):
+                return True
             return _paved(sp) and fid not in rings and not (ground and sp.cls == "service") \
                 and any((fid, sd) in bare_sides for sd in (1, -1))
     keep = relevant(rows, rings, ground, ok)
@@ -133,8 +139,9 @@ def find(rows, bounds=None, rings=(), ground=False, bare_sides=None):
         (fa, sa), (fb, sb) = c["road_sides"]
         a, b = by_id[fa], by_id[fb]
         if bare_sides is not None:
-            if (fa, sa) not in bare_sides or (fb, sb) not in bare_sides:
-                continue                        # (only bare/bare; full joins are roads.build_tile's)
+            if ((fa, sa) not in bare_sides or (fb, sb) not in bare_sides) \
+                    and (roads.has_sidewalks(a) or roads.has_sidewalks(b)):
+                continue                        # (only bare/bare or base kerbless; full joins are roads.build_tile's)
         elif roads.has_sidewalks(a) or roads.has_sidewalks(b):
             continue                            # (a curb return's: roads.build_tile)
         ua, ub = c["edge_cuts"][0][1], c["edge_cuts"][1][1]

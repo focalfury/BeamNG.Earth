@@ -1460,6 +1460,17 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
     `_us_bend_outer` skips near-meeting ends (within 0.2 m), hairpin spikes (ends within 0.5 m whose offset
     lines cross >2 m ahead), and a second bend corner crossing/doubling an already built corner on the
     same side; `_us_filter_bare_corners` keeps one of two bare roadcorners corners sharing a short side.
+    Round 10 (MYE-237) restores the base-drawn kerbless rounded corners in bare-curb tiles: in
+    `roadcorners.find` with `bare_sides`, a road also counts when the base's `_candidate` accepts it, and a
+    corner is kept when it joins two bare sides or when neither road has a sidewalk (full+bare joins stay with
+    `junctions.find`). Country-country and town-country rounded pavement corners are therefore kept beside
+    the new bare-curb corners (middle 9 road tiles per town, base -> head lost: 0 in Ruston, Naperville,
+    Seattle, Portland, Gatlinburg and Austin; see `tools/us_curbs_live_osm_provenance.json` for centers and
+    counts). At a town-country corner the town's bare curb run ends exactly at the rounding tangent with a
+    closed cap and no curb inside the rounded corner or carriageway. `_us_smooth_corner_outer` leaves an
+    equal-width base corner's mitre middle as drawn when snapping moved the outer by <=0.08 m (Vista Circle,
+    Marietta, V2: the base corner back edge is kept, no ~1 m notch), while tapered full/bare folds and larger
+    snaps still clamp to the chord.
     Fresh live-tag counts (2027-01-01T22:02Z, Overture 2026-11-18.0): Portland city-wide overlaps
     7 -> 0, Seattle 4 -> 0, Yorba Linda 26 -> 7, Village Center 1 -> 1, Phoenix/Naperville/Modaff 0 -> 0,
     reported spots 0 everywhere; tests cover each new guard and the Portland/Seattle events. Only our

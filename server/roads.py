@@ -19076,9 +19076,11 @@ def _us_smooth_arc(arc):
     return p
 
 
-def _us_smooth_corner_outer(corner):
+def _us_smooth_corner_outer(corner, preserve_base=True):
     """Put a 3-point corner's outer (slab back) middle at the arc's own mitre offset instead of a far line
-    intersection; a tapered full/bare back edge then has no fold or spike. Pure; returns the corner."""
+    intersection; a tapered full/bare back edge then has no fold or spike. preserve_base: leave an equal-width
+    outer middle that is inside its chord as the base drew it (no inward notch on an unsnapped base corner). Pure;
+    returns the corner."""
     arc = np.asarray(corner["arc"], np.float64)
     inward = np.asarray(corner["inward"], np.float64)
     outer = corner.get("outer")
@@ -19089,6 +19091,16 @@ def _us_smooth_corner_outer(corner):
     total = float(np.sum(seg))
     if total <= 1e-9:
         return corner
+    w0 = float(np.hypot(*(np.asarray(out[0], np.float64)[:2] - arc[-1, :2])))
+    w1 = float(np.hypot(*(np.asarray(out[2], np.float64)[:2] - arc[0, :2])))
+    p0 = np.asarray(out[0], np.float64)[:2]
+    p2 = np.asarray(out[2], np.float64)[:2]
+    ch = p2 - p0
+    ch2 = float(ch[0] * ch[0] + ch[1] * ch[1])
+    if preserve_base and ch2 > 1e-12 and abs(w0 - w1) <= 0.05:
+        t_old = float((np.asarray(out[1], np.float64)[:2] - p0) @ ch) / ch2
+        if 0.0 <= t_old <= 1.0:
+            return corner                   # (equal-width base-like outer: keep its mitre middle, no notch)
     half = 0.5 * total
     k = int(np.searchsorted(np.r_[0.0, np.cumsum(seg)], half, side="right") - 1)
     k = max(0, min(k, len(arc) - 2))
@@ -19100,17 +19112,11 @@ def _us_smooth_corner_outer(corner):
     if ln < 1e-9:
         return corner
     nm = nm / ln
-    w0 = float(np.hypot(*(np.asarray(out[0], np.float64)[:2] - arc[-1, :2])))
-    w1 = float(np.hypot(*(np.asarray(out[2], np.float64)[:2] - arc[0, :2])))
     wm = 0.5 * (w0 + w1)
     m1 = [float(pm[0] + nm[0] * wm), float(pm[1] + nm[1] * wm),
           out[1][2] if len(out[1]) >= 3 else float(arc[len(arc) // 2, 2])]
     # (when the taper is wide at one end only, the offset middle can fall past an outer end and fold the back
     # edge back over the run's slab edge: keep the middle on the chord between the two outer ends then)
-    p0 = np.asarray(out[0], np.float64)[:2]
-    p2 = np.asarray(out[2], np.float64)[:2]
-    ch = p2 - p0
-    ch2 = float(ch[0] * ch[0] + ch[1] * ch[1])
     if ch2 > 1e-12:
         t = float((np.asarray(m1[:2], np.float64) - p0) @ ch) / ch2
         if t < 0.0 or t > 1.0:
@@ -19347,7 +19353,7 @@ def _us_bend_outer(roads, seen, us_states, us_town, corners, extra_corners=(), p
                     continue                # (never carry a curb or gutter across a street centre line)
                 corner = {'arc': arc, 'inward': inward, 'outer': outer_pts, 'fill': None,
                           'road_sides': ((A['fid'], A['side']), (B['fid'], B['side']))}
-                _us_smooth_corner_outer(corner)
+                _us_smooth_corner_outer(corner, preserve_base=False)
                 if _us_corner_crosses_streets(corner, street_lines):
                     continue                # (no curb, sidewalk or gutter edge across a street centre line)
                 if _us_corner_intrudes(corner, pav):
@@ -20126,7 +20132,13 @@ def _us_snap_corners(corners, runs, road_lines=(), pavement=None):
             oi = 0 if i == -1 else -1
             z = outer[oi][2] if len(outer[oi]) >= 3 else float(arc[i, 2])
             outer[oi] = [float(q[0] + n[0] * w), float(q[1] + n[1] * w), z]
-            changed = True
+        if not changed:
+            darc = float(np.max(np.abs(arc - arc_old)))
+            din = float(np.max(np.abs(inward - inward_old)))
+            dout = float(np.max(np.abs(np.asarray([q[:2] for q in outer], np.float64)
+                                       - np.asarray([q[:2] for q in outer_old], np.float64))))
+            if darc > 0.08 or din > 0.08 or dout > 0.08:
+                changed = True
         if changed and pavement is not None and _us_corner_intrudes(
                 {"arc": arc, "outer": outer, "inward": inward}, pavement) and not _us_corner_intrudes(
                 {"arc": arc_old, "outer": outer_old, "inward": inward_old}, pavement):
@@ -20134,7 +20146,7 @@ def _us_snap_corners(corners, runs, road_lines=(), pavement=None):
             changed = False
         arc = _us_smooth_arc(arc)
         corner = {"arc": arc, "inward": inward, "outer": outer}
-        _us_smooth_corner_outer(corner)
+        _us_smooth_corner_outer(corner, preserve_base=not changed)
         old_corner = {"arc": arc_old, "inward": inward_old, "outer": [list(q) for q in outer_old]}
         if ((pavement is not None and _us_corner_intrudes(corner, pavement)
              and not _us_corner_intrudes(old_corner, pavement)) or

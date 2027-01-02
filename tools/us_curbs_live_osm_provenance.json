@@ -49,5 +49,87 @@
  "counts_commands": {
   "head_live": "../.venv/bin/python tools/us_curbs_counts.py --code . --cache ../work/mapcache --json ../work/counts_head_<city>.json --only <city> --live-tags --live-osm-xml ../work/live/<xml> --live-osm-bbox=<bbox> --live-osm-fetched-utc 2027-01-01T22:02:00Z",
   "base_live": "../.venv/bin/python tools/us_curbs_counts.py --code ../base --cache ../work/mapcache --json ../work/counts_base_<city>.json --only <city> --offline --live-tags --live-osm-xml ../work/live/<xml> --live-osm-bbox=<bbox> --live-osm-fetched-utc 2027-01-01T22:02:00Z"
+ },
+ "round10_kerbless_corner_counts": {
+  "generated_utc": "2027-01-02T02:12:39Z",
+  "method": "Per town, middle 9 road tiles (256 m) around the stated center; each tile built with roads.build_tile on cached roads+landcover cells (same cache for base/round9/head), then roadcorners.find on the built rows; corners assigned by arc midpoint inside tile. base=9c0f7628b, round9=03814d9a, head=MYE-237. lost = base corners whose (road_sides, arc midpoint <=1 m) is absent in that code version.",
+  "cache": "work/mapcache (Overture release 2026-11-18.0; osm_tags_build 2027-01-01T12:18:11Z; fetched 2027-01-02)",
+  "centers": {
+   "ruston": [
+    32.5232,
+    -92.6379
+   ],
+   "naperville": [
+    41.762917,
+    -88.144418
+   ],
+   "seattle": [
+    47.6563,
+    -122.3193
+   ],
+   "portland": [
+    45.525,
+    -122.676
+   ],
+   "gatlinburg": [
+    35.7143,
+    -83.5102
+   ],
+   "austin": [
+    30.2672,
+    -97.7431
+   ]
+  },
+  "counts": {
+   "ruston": {
+    "base": 97,
+    "round9": 35,
+    "round9_lost": 62,
+    "head": 97,
+    "head_lost": 0,
+    "head_new": 0
+   },
+   "naperville": {
+    "base": 18,
+    "round9": 2,
+    "round9_lost": 16,
+    "head": 18,
+    "head_lost": 0,
+    "head_new": 0
+   },
+   "seattle": {
+    "base": 126,
+    "round9": 88,
+    "round9_lost": 38,
+    "head": 126,
+    "head_lost": 0,
+    "head_new": 0
+   },
+   "portland": {
+    "base": 93,
+    "round9": 61,
+    "round9_lost": 41,
+    "head": 102,
+    "head_lost": 0,
+    "head_new": 9
+   },
+   "gatlinburg": {
+    "base": 48,
+    "round9": 0,
+    "round9_lost": 48,
+    "head": 48,
+    "head_lost": 0,
+    "head_new": 0
+   },
+   "austin": {
+    "base": 168,
+    "round9": 166,
+    "round9_lost": 2,
+    "head": 168,
+    "head_lost": 0,
+    "head_new": 0
+   }
+  },
+  "note": "Dan's comment 4249f355 (2027-01-02) gave base counts 84/64/30/14/52/46 without town centers or tile indexing; these use the repo town centers above (Naperville/Portland/Seattle from tools/us_curbs_counts.py) and are same-cache base vs head comparisons. Absolute counts differ from Dan's table; lost=0 holds in all six."
  }
 }
