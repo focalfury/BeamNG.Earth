@@ -1471,6 +1471,12 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
     equal-width base corner's mitre middle as drawn when snapping moved the outer by <=0.08 m (Vista Circle,
     Marietta, V2: the base corner back edge is kept, no ~1 m notch), while tapered full/bare folds and larger
     snaps still clamp to the chord.
+    Round 11 (MYE-239) keeps the base outer middle in default mode (`BNE_SIDEWALK_V2` off) as well: `_us_snap_corners`
+    treats a corner as changed when its arc or outer ends move >0.08 m (fitted inward-normal jitter alone no longer
+    hides the base outer), and `_us_smooth_corner_outer` keeps an old middle that lies between the outer ends when the
+    ends are equal or mildly tapered (width difference < half the larger width), also keeping it when the average-width
+    middle would flip across the outer chord. Strong tapers still clamp/fold as in round 9. Vista Circle (Marietta) and
+    Gilbert default/V2 sidewalk corners keep their base back-edge middle (0 moved, 0 flips in the checked tiles).
     Fresh live-tag counts (2027-01-01T22:02Z, Overture 2026-11-18.0): Portland city-wide overlaps
     7 -> 0, Seattle 4 -> 0, Yorba Linda 26 -> 7, Village Center 1 -> 1, Phoenix/Naperville/Modaff 0 -> 0,
     reported spots 0 everywhere; tests cover each new guard and the Portland/Seattle events. Only our

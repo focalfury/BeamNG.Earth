@@ -19078,9 +19078,10 @@ def _us_smooth_arc(arc):
 
 def _us_smooth_corner_outer(corner, preserve_base=True):
     """Put a 3-point corner's outer (slab back) middle at the arc's own mitre offset instead of a far line
-    intersection; a tapered full/bare back edge then has no fold or spike. preserve_base: leave an equal-width
-    outer middle that is inside its chord as the base drew it (no inward notch on an unsnapped base corner). Pure;
-    returns the corner."""
+    intersection; a tapered full/bare back edge then has no fold or spike. preserve_base: leave an equal-width or
+    mildly tapered base outer middle that is inside its chord as the base drew it (no inward notch; default mode too);
+    a new middle that would flip to the other side of the outer chord keeps the old one as well. Pure; returns the
+    corner."""
     arc = np.asarray(corner["arc"], np.float64)
     inward = np.asarray(corner["inward"], np.float64)
     outer = corner.get("outer")
@@ -19097,10 +19098,15 @@ def _us_smooth_corner_outer(corner, preserve_base=True):
     p2 = np.asarray(out[2], np.float64)[:2]
     ch = p2 - p0
     ch2 = float(ch[0] * ch[0] + ch[1] * ch[1])
-    if preserve_base and ch2 > 1e-12 and abs(w0 - w1) <= 0.05:
-        t_old = float((np.asarray(out[1], np.float64)[:2] - p0) @ ch) / ch2
-        if 0.0 <= t_old <= 1.0:
-            return corner                   # (equal-width base-like outer: keep its mitre middle, no notch)
+    old_mid = np.asarray(out[1], np.float64)[:2]
+    old_inside = False
+    if ch2 > 1e-12:
+        t_old = float((old_mid - p0) @ ch) / ch2
+        old_inside = 0.0 <= t_old <= 1.0
+        # (equal-width or mildly tapered base-like outer whose middle is inside its ends: keep its mitre middle,
+        # no inward notch; preserve_base is set from arc/outer movement, so default mode keeps it too)
+        if old_inside and preserve_base and (abs(w0 - w1) <= 0.05 or abs(w0 - w1) < 0.5 * max(w0, w1)):
+            return corner
     half = 0.5 * total
     k = int(np.searchsorted(np.r_[0.0, np.cumsum(seg)], half, side="right") - 1)
     k = max(0, min(k, len(arc) - 2))
@@ -19118,6 +19124,10 @@ def _us_smooth_corner_outer(corner, preserve_base=True):
     # (when the taper is wide at one end only, the offset middle can fall past an outer end and fold the back
     # edge back over the run's slab edge: keep the middle on the chord between the two outer ends then)
     if ch2 > 1e-12:
+        old_side = ch[0] * (old_mid[1] - p0[1]) - ch[1] * (old_mid[0] - p0[0])
+        new_side = ch[0] * (m1[1] - p0[1]) - ch[1] * (m1[0] - p0[0])
+        if old_inside and old_side * new_side < 0.0:
+            return corner                   # (new middle would flip across the outer chord: keep the old one)
         t = float((np.asarray(m1[:2], np.float64) - p0) @ ch) / ch2
         if t < 0.0 or t > 1.0:
             m1 = [float(0.5 * (p0[0] + p2[0])), float(0.5 * (p0[1] + p2[1])), m1[2]]
@@ -20134,10 +20144,9 @@ def _us_snap_corners(corners, runs, road_lines=(), pavement=None):
             outer[oi] = [float(q[0] + n[0] * w), float(q[1] + n[1] * w), z]
         if not changed:
             darc = float(np.max(np.abs(arc - arc_old)))
-            din = float(np.max(np.abs(inward - inward_old)))
             dout = float(np.max(np.abs(np.asarray([q[:2] for q in outer], np.float64)
                                        - np.asarray([q[:2] for q in outer_old], np.float64))))
-            if darc > 0.08 or din > 0.08 or dout > 0.08:
+            if darc > 0.08 or dout > 0.08:
                 changed = True
         if changed and pavement is not None and _us_corner_intrudes(
                 {"arc": arc, "outer": outer, "inward": inward}, pavement) and not _us_corner_intrudes(

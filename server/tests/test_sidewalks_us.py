@@ -2140,3 +2140,121 @@ class UsRound10KerblessCornersTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class UsRound11CornerOuterDefaultTest(unittest.TestCase):
+    """MYE-239 (MYE-206 round 11): _us_smooth_corner_outer keeps the old middle in default mode too when it lies
+    between the outer ends and the end widths are equal or mildly tapered (no notch/flip), while strong tapers and
+    middles beyond the chord still clamp as in round 9."""
+
+    VISTA_ARC_DEFAULT = [[126.08612, 130.91194, -0.00271], [126.64307, 130.30233, -0.00267],
+                         [127.01273, 129.56398, -0.00264], [127.1671, 128.75282, -0.00261],
+                         [127.09438, 127.9302, -0.00258], [126.79999, 127.15834, -0.00255],
+                         [126.3065, 126.496, -0.00252]]
+    VISTA_INWARD_DEFAULT = [[-0.63843, -0.76968], [-0.82407, -0.56648], [-0.94729, -0.32036],
+                            [-0.99875, -0.04998], [-0.97454, 0.2242], [-0.87651, 0.48139],
+                            [-0.71162, 0.70256]]
+    VISTA_OUTER = [[124.52744, 128.2524, -0.00252], [124.90946, 128.63985, -0.00261],
+                   [124.49006, 128.98773, -0.00271]]
+    GILBERT_ARC_DEFAULT = [[126.66, 134.86171, -0.00278], [127.45587, 134.85174, -0.00279],
+                           [128.22171, 134.63251, -0.0028], [128.90283, 134.22081, -0.00281],
+                           [129.45167, 133.64506, -0.00282], [129.8299, 132.94531, -0.00283],
+                           [130.01095, 132.17076, -0.00284]]
+    GILBERT_INWARD_DEFAULT = [[0.12212, -0.99251], [-0.144, -0.98958], [-0.39901, -0.91695],
+                              [-0.62596, -0.77986], [-0.8089, -0.58794], [-0.93498, -0.35469],
+                              [-0.99533, -0.09651]]
+    GILBERT_OUTER = [[127.52262, 131.92949, -0.00284], [127.47316, 132.43964, -0.00281],
+                     [126.96531, 132.38043, -0.00278]]
+    VISTA_ARC_V2 = [[123.98909, 132.65135, -0.0027], [124.4343, 132.23853, -0.00268],
+                    [124.83128, 131.77915, -0.00267], [125.17522, 131.27882, -0.00265],
+                    [125.46192, 130.74362, -0.00263], [125.68787, 130.18009, -0.00262],
+                    [125.85034, 129.59508, -0.0026], [125.94733, 128.99573, -0.00258],
+                    [125.97768, 128.38935, -0.00256], [125.94098, 127.78329, -0.00255],
+                    [125.83765, 127.18491, -0.00253], [125.66894, 126.6015, -0.00251],
+                    [125.43696, 126.0402, -0.00249], [125.14454, 125.50789, -0.00248],
+                    [124.79529, 125.01107, -0.00246], [124.39348, 124.55582, -0.00244]]
+    VISTA_INWARD_V2 = [[-0.63843, -0.76968], [-0.71937, -0.69463], [-0.79155, -0.6111],
+                       [-0.85409, -0.52013], [-0.90621, -0.42282], [-0.94729, -0.32036],
+                       [-0.97683, -0.214], [-0.99447, -0.10503], [-0.99999, 0.00523],
+                       [-0.99332, 0.11541], [-0.97454, 0.2242], [-0.94389, 0.33025],
+                       [-0.90174, 0.43227], [-0.8486, 0.52903], [-0.78512, 0.61934],
+                       [-0.71153, 0.70265]]
+    VISTA_OUTER_V2 = [[122.61464, 126.31245, -0.00244], [124.90946, 128.63985, -0.00257],
+                      [122.39303, 130.72714, -0.0027]]
+
+    @staticmethod
+    def _corner(arc, inward, outer, widen=1.0):
+        arc = np.asarray(arc, np.float64)
+        outer = [list(q) for q in np.asarray(outer, np.float64)]
+        if widen != 1.0:
+            p2 = np.asarray(outer[2][:2], np.float64)
+            outer[2][:2] = (arc[0, :2] + (p2 - arc[0, :2]) * widen).tolist()
+        return {"arc": arc.copy(), "inward": np.asarray(inward, np.float64).copy(), "outer": outer}
+
+    def test_default_mode_keeps_old_middle_with_slightly_different_widths(self):
+        # round 10 only kept the base middle when preserve_base and widths differed <=0.05 m; in default mode
+        # snapping makes preserve_base False and the two end widths are not quite equal. Vista Circle default-mode
+        # corner and Gilbert default-mode corner with one end widened 2.5 -> 2.6 m must keep their old middle.
+        for name, arc, inward, outer in (
+                ("Vista Circle 33.9463473,-84.5307169", self.VISTA_ARC_DEFAULT, self.VISTA_INWARD_DEFAULT,
+                 self.VISTA_OUTER),
+                ("Gilbert 33.318017,-111.759061", self.GILBERT_ARC_DEFAULT, self.GILBERT_INWARD_DEFAULT,
+                 self.GILBERT_OUTER)):
+            c = self._corner(arc, inward, outer, widen=1.04)
+            before = [list(q) for q in c["outer"]]
+            a = np.asarray(arc, np.float64)
+            w0 = float(np.hypot(*(np.asarray(before[0], np.float64)[:2] - a[-1, :2])))
+            w1 = float(np.hypot(*(np.asarray(before[2], np.float64)[:2] - a[0, :2])))
+            self.assertAlmostEqual(w0, 2.5, places=2)
+            self.assertAlmostEqual(w1, 2.6, places=2)
+            out = roads._us_smooth_corner_outer(c)["outer"]
+            self.assertTrue(np.allclose(out, before, atol=1e-9),
+                            "%s: default-mode corner outer middle changed (notch): %r -> %r"
+                            % (name, before, out))
+
+    def test_v2_mode_keeps_old_middle_with_slightly_different_widths(self):
+        # BNE_SIDEWALK_V2=on: same Vista Circle base corner (16-point 4 m arc), preserve_base True, one end widened
+        # 2.5 -> 2.6 m; the old mitre middle inside the chord must still be kept (round 10 rewrote it).
+        c = self._corner(self.VISTA_ARC_V2, self.VISTA_INWARD_V2, self.VISTA_OUTER_V2, widen=1.04)
+        before = [list(q) for q in c["outer"]]
+        out = roads._us_smooth_corner_outer(c, preserve_base=True)["outer"]
+        self.assertTrue(np.allclose(out, before, atol=1e-9),
+                        "V2-mode corner outer middle changed (notch): %r -> %r" % (before, out))
+
+    def test_keeps_old_middle_when_new_would_flip_across_outer_chord(self):
+        # a corner whose old middle lies between the outer ends on one side of their chord while the average-width
+        # arc offset lands on the other side: keep the old middle instead of flipping the back edge across the slab.
+        c = self._corner(self.VISTA_ARC_V2, self.VISTA_INWARD_V2, self.VISTA_OUTER_V2)
+        arc = np.asarray(self.VISTA_ARC_V2, np.float64)
+        old_mid = np.asarray(self.VISTA_OUTER_V2[1][:2], np.float64)
+        c["outer"][0][:2] = [125.4259, 126.9421]
+        c["outer"][2][:2] = [121.5287, 132.2078]
+        p0 = np.asarray(c["outer"][0][:2], np.float64)
+        p2 = np.asarray(c["outer"][2][:2], np.float64)
+        ch = p2 - p0
+        t_old = float((old_mid - p0) @ ch) / float(ch @ ch)
+        s_old = float(ch[0] * (old_mid[1] - p0[1]) - ch[1] * (old_mid[0] - p0[0]))
+        self.assertTrue(0.0 <= t_old <= 1.0, "test geometry old middle not between the outer ends: t=%.3f" % t_old)
+        # the average-width arc offset (what round 10 wrote) is on the opposite side of the chord
+        seg = np.hypot(*np.diff(arc[:, :2], axis=0).T)
+        half = 0.5 * float(np.sum(seg))
+        k = int(np.searchsorted(np.r_[0.0, np.cumsum(seg)], half, side="right") - 1)
+        k = max(0, min(k, len(arc) - 2))
+        f = (half - float(np.sum(seg[:k]))) / float(seg[k])
+        pm = arc[k, :2] + f * (arc[k + 1, :2] - arc[k, :2])
+        nm = (1.0 - f) * np.asarray(self.VISTA_INWARD_V2[k], np.float64) + \
+            f * np.asarray(self.VISTA_INWARD_V2[k + 1], np.float64)
+        nm = nm / float(np.hypot(*nm))
+        w0 = float(np.hypot(*(p0 - arc[-1, :2])))
+        w1 = float(np.hypot(*(p2 - arc[0, :2])))
+        m1 = pm + nm * (0.5 * (w0 + w1))
+        s_new = float(ch[0] * (m1[1] - p0[1]) - ch[1] * (m1[0] - p0[0]))
+        self.assertLess(s_old * s_new, 0.0, "test geometry must put the new middle on the other side of the chord")
+        self.assertLess(abs(w0 - w1), 0.5 * max(w0, w1))
+        before = [list(q) for q in c["outer"]]
+        for pb in (False, True):
+            c2 = self._corner(self.VISTA_ARC_V2, self.VISTA_INWARD_V2, self.VISTA_OUTER_V2)
+            c2["outer"] = [list(q) for q in before]
+            out = roads._us_smooth_corner_outer(c2, preserve_base=pb)["outer"]
+            self.assertTrue(np.allclose(out, before, atol=1e-9),
+                            "flip across the outer chord was not prevented (preserve_base=%r): %r -> %r"
+                            % (pb, before, out))
