@@ -1888,5 +1888,145 @@ class UsBasePieceKeptTest(unittest.TestCase):
         self.assertEqual(left, [], "gutter cleanup stopped before convergence; crossings remain: %r" % (left,))
 
 
+class UsRound9JoinFixTest(unittest.TestCase):
+    """Regression coverage for the round 9 overlap fixes: fold-free tapered corner outer, tiny gutter seam piece,
+    duplicate bare kerb run, corner outer end seating, bend-outer near-meet/hairpin guards, bare corner overlap."""
+
+    def test_smooth_corner_outer_clamps_fold_beyond_chord(self):
+        # Portland centre round 9 corner (0ed4ae31:-1 x 586ed878:1): the old average-width outer middle bulged past
+        # the back-edge end and crossed the run's slab edge; the clamped middle must stay on the chord between the ends
+        corner = {
+            "arc": np.array([[457.0, 324.04, 0.0], [456.61, 322.91, 0.0], [455.99, 322.1, 0.0],
+                             [455.38, 321.74, 0.0], [454.68, 321.61, 0.0]], np.float64),
+            "inward": np.array([[-0.8369, -0.5474], [-0.9986, 0.0527], [-0.8407, 0.5415],
+                                [-0.4609, 0.8874], [-0.0222, 0.9998]], np.float64),
+            "outer": [[454.67, 321.91, 0.0], [454.93, 322.92, 0.0], [454.91, 322.67, 0.0]],
+        }
+        old_mid = np.array([454.93, 322.92], np.float64)
+        p0 = np.array([454.67, 321.91], np.float64)
+        p2 = np.array([454.91, 322.67], np.float64)
+        ch = p2 - p0
+        t_old = float((old_mid - p0) @ ch) / float(ch @ ch)
+        self.assertGreater(t_old, 1.0, "test geometry must start from a middle beyond the outer chord")
+        out = roads._us_smooth_corner_outer(corner)["outer"]
+        p1 = np.asarray(out[1], np.float64)[:2]
+        t_new = float((p1 - p0) @ ch) / float(ch @ ch)
+        self.assertGreaterEqual(t_new, 0.0)
+        self.assertLessEqual(t_new, 1.0)
+        self.assertTrue(np.allclose(p1, 0.5 * (p0 + p2), atol=1e-6),
+                        "outer middle was not clamped onto the chord: %r" % (p1.tolist(),))
+
+    def test_cleanup_gutters_joins_tiny_piece_crossing_at_shared_end(self):
+        # Portland centre gutter_cross (-1,1) at 45.527986,-122.680219: a 0.26 m corner gutter piece crossed the run
+        # gutter just inside their shared end; too short for _us_trim_array (keep >= 0.4 m), so the shared ends meet
+        long_ = {"m": roads.GUTTER["m"], "w": roads.GUTTER["w"], "n": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]]}
+        tiny = {"m": roads.GUTTER["m"], "w": roads.GUTTER["w"], "n": [[9.998, -0.0005, 0.0], [10.0, 0.2, 0.0]]}
+        a = np.asarray(long_["n"], np.float64)[:, :2]
+        b = np.asarray(tiny["n"], np.float64)[:, :2]
+        self.assertIsNotNone(roads._us_edge_crossing(a, b), "test pair must start as a proper crossing")
+        chunks = [long_, tiny]
+        roads._us_cleanup_gutters(chunks)
+        self.assertEqual(len(chunks), 2, "tiny gutter piece was dropped instead of joined")
+        a2 = np.asarray(chunks[0]["n"], np.float64)[:, :2]
+        b2 = np.asarray(chunks[1]["n"], np.float64)[:, :2]
+        self.assertIsNone(roads._us_edge_crossing(a2, b2),
+                          "gutter pieces still cross just inside their shared end")
+
+    def test_cleanup_runs_drops_duplicate_bare_kerb_run_without_cutting_corner(self):
+        # Seattle (-1,-1) round 9: two bare kerb runs on the same side overlapped over the shorter's whole 5.2 m (the
+        # trim is over the 5 m limit). The shorter duplicate is dropped; the long run still reaches the corner end.
+        def runs_pair(kerb_only):
+            long_ = {"fid": "F", "side": 1, "w": 0.3, "j": (False, False), "kerb_only": kerb_only,
+                     "pts": np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]], np.float64)}
+            short = {"fid": "F", "side": 1, "w": 0.3, "j": (False, False), "kerb_only": kerb_only,
+                     "pts": np.array([[15.0, 0.0, 0.0], [20.0, 0.0, 0.0]], np.float64)}
+            return long_, short
+
+        long_, short = runs_pair(True)
+        curb, _out = roads._us_run_edges_raw(long_["pts"], 1, 0.3)
+        corner = {"arc": np.array([[20.0, curb[-1, 1], 0.0], [20.6, curb[-1, 1] - 0.4, 0.0]], np.float64)}
+        runs = [long_, short]
+        roads._us_cleanup_runs(runs, {"F"}, [corner])
+        self.assertEqual(len(runs), 1, "duplicate bare kerb run was not dropped")
+        self.assertAlmostEqual(float(np.sum(np.hypot(*np.diff(runs[0]["pts"][:, :2], axis=0).T))), 20.0, places=6)
+        curb2, _o2 = roads._us_run_edges_raw(runs[0]["pts"], 1, 0.3)
+        self.assertTrue(np.allclose(curb2[-1], curb[-1]),
+                        "the kept run no longer reaches the corner-protected end")
+
+        # base-drawn (non kerb_only) overlapping runs over 5 m are not dropped: the >5 m trim refusal keeps both
+        b_long, b_short = runs_pair(False)
+        brun = [b_long, b_short]
+        roads._us_cleanup_runs(brun, {"F"}, [])
+        self.assertEqual(len(brun), 2, "a non-bare/base-style run duplicate must not be dropped")
+
+    def test_seat_corner_outer_ends_matches_run_back_end(self):
+        if not hasattr(roads, "_us_seat_corner_outer_ends"):
+            self.skipTest("corner outer seating helper not present in the pinned base")
+        # Portland (0,-1) at 45.523803,-122.677604: bare corner outer end and run back end differed by ~1 mm and
+        # crossed just inside the join; seating puts the outer end on the exact back-edge end.
+        rn = {"fid": "F", "side": 1, "w": 0.3, "pts": np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], np.float64)}
+        curb, out = roads._us_run_edges_raw(rn["pts"], 1, 0.3)
+        back = curb + out * 0.3
+        bp = back[-1].copy()
+        walk = {"corner": {
+            "arc": np.array([[10.0, curb[-1, 1], 0.0], [10.6, curb[-1, 1] - 0.5, 0.0]], np.float64),
+            "inward": np.array([[0.0, 1.0], [0.0, 1.0]], np.float64),
+            "outer": [[bp[0] + 1e-3, bp[1] - 1e-3, 0.0], [10.3, -0.2, 0.0], [8.0, curb[-1, 1], 0.0]],
+            "road_sides": (("F", 1), ("F", 1)),
+        }}
+        roads._us_seat_corner_outer_ends([walk], [rn])
+        got = np.asarray(walk["corner"]["outer"][0], np.float64)[:2]
+        self.assertTrue(np.allclose(got, bp, atol=1e-12),
+                        "corner outer end not seated on the run back end: %r vs %r" % (got.tolist(), bp.tolist()))
+
+    def test_bend_outer_skips_near_meet_and_hairpin_spike(self):
+        from types import SimpleNamespace
+
+        def spec(w):
+            return SimpleNamespace(width=w, walk=1.5, kind="paved", cls="residential", link=False,
+                                   oneway=False, kmh=None, sides=None, urban=True, surf="asphalt")
+
+        def call(a_pts, b_pts, wa, wb):
+            a_pts = np.array(a_pts, np.float64)
+            b_pts = np.array(b_pts, np.float64)
+            A, B = spec(wa), spec(wb)
+            rows = [("A", A, a_pts, 0.0), ("B", B, b_pts, 0.0)]
+            seen = {"A": (None, 0, A), "B": (None, 0, B)}
+            states = {"A": {1: "BARE", -1: "BARE"}, "B": {1: "BARE", -1: "BARE"}}
+            return roads._us_bend_outer(rows, seen, states, {"A", "B"}, [])
+
+        # ends already within a kerb width (widths 6.0/6.2 -> 0.1 m apart): no tiny filler corner
+        near = call([[0, 0, 0], [30, 0, 0]], [[-30, 0, 0], [0, 0, 0]], 6.0, 6.2)
+        self.assertTrue(near)
+        self.assertTrue(all(o["corner"] is None for o in near),
+                        "near-meeting ends got a filler corner: %r" % ([o["sides"] for o in near if o["corner"]],))
+        # ends 0.12 m apart but the offset lines meet 5 m ahead: hairpin spike, no corner (Portland 45.526732,-122.672439)
+        hair = call([[0, 0, 0], [30, 0, 0]], [[-30, 0.6, 0], [0, 0, 0]], 6.0, 6.0)
+        self.assertTrue(hair)
+        self.assertTrue(all(o["corner"] is None for o in hair),
+                        "hairpin spike corner was built: %r" % ([o["corner"]["arc"].tolist() for o in hair if o["corner"]],))
+        # a real bend still gets its corner
+        bend = call([[0, 0, 0], [30, 0, 0]], [[-30, -15, 0], [0, 0, 0]], 6.0, 6.0)
+        self.assertTrue(any(o["corner"] is not None for o in bend), "a real bend lost its outer corner")
+
+    def test_filter_bare_corners_keeps_one_of_two_overlapping_corners_on_short_side(self):
+        if not hasattr(roads, "_us_filter_bare_corners"):
+            self.skipTest("bare corner overlap filter not present in the pinned base")
+
+        def bare(arc_xs, sides):
+            arc = np.array([[x, 0.0, 0.0] for x in arc_xs], np.float64)
+            inward = np.tile(np.array([0.0, 1.0]), (len(arc), 1))
+            edge_cuts = [(arc[0], np.array([0.0, 1.0]), 0.0), (arc[-1], np.array([0.0, 1.0]), 0.0)]
+            return {"arc": arc, "inward": inward, "edge_cuts": edge_cuts, "road_sides": sides}
+
+        c1 = bare([0.0, 1.5, 3.0], (("S", 1), ("A", 1)))
+        c2 = bare([1.0, 2.5, 4.0], (("S", 1), ("B", 1)))
+        c3 = bare([10.0, 11.5, 13.0], (("S", -1), ("C", 1)))
+        kept = roads._us_filter_bare_corners([c1, c2, c3])
+        self.assertEqual(len(kept), 2, "overlapping bare corners sharing a short side were not reduced: %d" % len(kept))
+        self.assertIs(kept[0], c1)
+        self.assertIs(kept[1], c3, "a corner on another side must stay")
+
+
 if __name__ == "__main__":
     unittest.main()

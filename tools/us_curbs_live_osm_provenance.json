@@ -1,55 +1,53 @@
 {
- "generated_utc": "2027-01-01T20:03:12Z",
- "note": "The live OSM API map XML files used for the MYE-233 (MYE-206 round 8) counts are not committed (about 8.9 MB total). Refetch each from the exact URL below; the sha256/bytes are the fetched files used for the reported counts on 2027-01-01T20:03Z. OSM is live data, so a later fetch may return newer way versions.",
+ "generated_utc": "2027-01-02T00:17:52Z",
+ "note": "The live OSM API map XML files used for the MYE-235 (MYE-206 round 9) counts are not committed (about 8.9 MB total). Refetch each from the exact URL below; the sha256/bytes are the files fetched on 2027-01-01T22:02Z (counts command label --live-osm-fetched-utc 2027-01-01T22:02:00Z) and used for the reported counts. OSM is live data, so a later fetch may return newer way versions. Overture release 2026-11-18.0 (the build pin); cached OSM tag cells osm_tags_build 2027-01-01T12:18:11Z. Note: the cache mirror order in work/mapcache/mapdata/raw/overture-pmtiles/mirrors.json had the now-410 tiles.overturemaps.org first; S3 extras mirror answered 200 (no code change, cache-only mirror order).",
  "overture_release": "2026-11-18.0",
  "osm_tags_build": "2027-01-01T12:18:11Z",
  "files": {
   "portland_osm.xml": {
    "bbox": "-122.6792,45.5224,-122.6734,45.5280",
    "url": "https://api.openstreetmap.org/api/0.6/map?bbox=-122.6792,45.5224,-122.6734,45.5280",
-   "fetched_utc": "2027-01-01T20:03:06Z",
+   "fetched_utc": "2027-01-01T22:02:19Z",
    "bytes": 2437389,
-   "sha256": "04e40daf7a3185c6cb483373611e792c3b84a66956ed17b38b61d290bb981871",
+   "sha256": "68cd8752923d1bae95c2f680dcfa487ea108efac16d258fa2b2a16e64844905f",
    "ways_in_bbox": 853
   },
   "seattle_osm.xml": {
    "bbox": "-122.3226,47.6543,-122.3158,47.6582",
    "url": "https://api.openstreetmap.org/api/0.6/map?bbox=-122.3226,47.6543,-122.3158,47.6582",
-   "fetched_utc": "2027-01-01T20:03:07Z",
-   "bytes": 1957518,
-   "sha256": "e67a6b0eb351f4d002c6363ee26c609aaf0409bab649c7ccea7e401303c8c973",
+   "fetched_utc": "2027-01-01T22:02:21Z",
+   "bytes": 1957519,
+   "sha256": "d8df770f98a7ceec8684493163962532e362ac4c9a611ddf2b1d27a3bc0377f0",
    "ways_in_bbox": 855
   },
   "phoenix_osm.xml": {
    "bbox": "-112.1045,33.4965,-112.0995,33.4992",
    "url": "https://api.openstreetmap.org/api/0.6/map?bbox=-112.1045,33.4965,-112.0995,33.4992",
-   "fetched_utc": "2027-01-01T20:03:08Z",
+   "fetched_utc": "2027-01-01T22:02:22Z",
    "bytes": 402759,
-   "sha256": "47fc96af31e0d2d7c293668a8657c79fb82734c96a821cc9093a085829e9c27d",
+   "sha256": "b0b0536a4663efa0ac3c714925666d8ea981930df1d34aa5d6dc9a5a1cea996c",
    "ways_in_bbox": 154
   },
   "yorba_osm.xml": {
    "bbox": "-117.778,33.882,-117.770,33.891",
    "url": "https://api.openstreetmap.org/api/0.6/map?bbox=-117.778,33.882,-117.770,33.891",
-   "fetched_utc": "2027-01-01T20:03:09Z",
+   "fetched_utc": "2027-01-01T22:02:23Z",
    "bytes": 1925512,
-   "sha256": "29a2d4d55fd38ef629e8fe3dc2b1079103bd6e107d1ce3e74c83d07752a9a1bd",
+   "sha256": "ee37de4c1b0a76d61e98be8800356c09494659320db78c79655ef08eafaf8d85",
    "ways_in_bbox": 818
   },
   "naper_osm.xml": {
    "bbox": "-88.155,41.744,-88.140,41.753",
    "url": "https://api.openstreetmap.org/api/0.6/map?bbox=-88.155,41.744,-88.140,41.753",
-   "fetched_utc": "2027-01-01T20:03:11Z",
+   "fetched_utc": "2027-01-01T22:02:24Z",
    "bytes": 2160080,
-   "sha256": "bd4674cdfc45195af808230fca5bf032065ccca08babf223920f71fbecf1f207",
+   "sha256": "e6c15d8fb99a73bb0cfcc6fdf2a22e9d03c55414cc7dadad74a20e62ea84c314",
    "ways_in_bbox": 1186
   }
  },
  "refetch_example": "curl -A 'BeamNG.Earth us_curbs_counts (MYE-233)' -o portland_osm.xml 'https://api.openstreetmap.org/api/0.6/map?bbox=-122.6792,45.5224,-122.6734,45.5280' && sha256sum portland_osm.xml",
  "counts_commands": {
-  "head_live": "../.venv/bin/python tools/us_curbs_counts.py --code . --cache work/cache --json work/counts_head_<city>.json --only <city> --live-tags --live-osm-xml work/live/<city>_osm.xml --live-osm-bbox=<bbox> --live-osm-fetched-utc <utc>",
-  "base_live": "../.venv/bin/python tools/us_curbs_counts.py --code base --cache work/cache --json work/counts_base_<city>.json --only <city> --offline --live-tags --live-osm-xml work/live/<city>_osm.xml --live-osm-bbox=<bbox> --live-osm-fetched-utc <utc>",
-  "head_nolive": "../.venv/bin/python tools/us_curbs_counts.py --code . --cache work/cache --json work/counts_head_<city>_nolive.json --only <city> --offline",
-  "compare": "../.venv/bin/python tools/us_curbs_counts.py ... --compare-base-json work/counts_base_<city>_nolive.json"
+  "head_live": "../.venv/bin/python tools/us_curbs_counts.py --code . --cache ../work/mapcache --json ../work/counts_head_<city>.json --only <city> --live-tags --live-osm-xml ../work/live/<xml> --live-osm-bbox=<bbox> --live-osm-fetched-utc 2027-01-01T22:02:00Z",
+  "base_live": "../.venv/bin/python tools/us_curbs_counts.py --code ../base --cache ../work/mapcache --json ../work/counts_base_<city>.json --only <city> --offline --live-tags --live-osm-xml ../work/live/<xml> --live-osm-bbox=<bbox> --live-osm-fetched-utc 2027-01-01T22:02:00Z"
  }
 }

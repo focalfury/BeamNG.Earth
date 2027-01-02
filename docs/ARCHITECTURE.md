@@ -1435,8 +1435,35 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
     (or drops a duplicate copy entirely). Round 8 (MYE-233) bounds that cleanup: a run trim may cut at most
     5 m (otherwise both pieces are left as on the base), gutter cleanup runs until nothing changes (high safety
     cap instead of 8 repairs), and `_us_edge_crossing`, `_us_edge_double` and `_us_poly_crosses_any` test
-    bounding boxes first (exact same output, much less CPU when pieces are far apart). Only our `outer_bends`
-    corners are dropped for >1 m pavement intrusion; base-drawn corners stay (the base's own 1.01/1.42 m
+    bounding boxes first (exact same output, much less CPU when pieces are far apart). Round 9 (MYE-235) profiles the tile build and removes the remaining cleanup/US-extra hot spots with the same output:
+    `_us_edge_double` projects all densified points in one numpy batch (`_us_proj_stations`, numpy
+    densify); the cleanup pair loops use a 3 m endpoint grid (`_us_near_pairs`) instead of every pair;
+    `_us_polyline_exceeds` / `_us_polyline_intrudes` measure only carriageway segments whose grown box
+    meets the polyline box and return at the first point past the limit (all polyline segments in one
+    array pass); street centre lines carry precomputed boxes (`_UsStreetLines`) so the crossing checks
+    reject far streets in one numpy call, including the snap-corner road list; corner snapping caches each
+    run's geometry; `_us_tie_corner_gutters` indexes gutter chunks by side key; and junction-sort / cut
+    matching in `_us_corner_side_keys` is vectorized. `tools/roadcheck.py` without `--no-speed`:
+    Iowa 2.7 -> 2.7 s (+1%), Naperville 6.4 -> 6.5 s (+1%), Portland centre 1.0 -> 1.5 s (+46%),
+    Seattle centre 0.8 -> 1.0 s (+28%), Seattle full 17.8 -> 21.6 s (+21%) (round 8: 4.1/1.8/37.1 s);
+    on Portland centre the remaining US-only checks measure ~0.32 s (`_us_snap_corners` 0.09,
+    `_us_cleanup_gutters` 0.11, `_us_tie_corner_gutters` 0.04, `_us_bend_outer` 0.03,
+    `_us_cleanup_runs` 0.03, `_us_filter_junctions` 0.02) plus ~0.15 s building the added US curbs,
+    gutters, corners and their walks, the rest of the tile identical CPU to base. Round 9 also removes
+    the new city-wide overlap kinds: `_us_smooth_corner_outer` clamps an average-width middle that falls
+    past an outer end back onto the outer chord (no folded slab back at a full/bare taper);
+    `_us_seat_corner_outer_ends` puts a corner's outer end on the exact adjacent run back-edge end when
+    they already meet within 5 cm; `_us_cleanup_gutters` joins a too-short (<0.4 m) piece's end to the
+    crossing point when the crossing is at the shared end; `_us_cleanup_runs` drops a duplicate bare-kerb
+    (`kerb_only`) run overlapping the shorter's whole length when the long run covers every protected
+    corner end, and a protected double end no longer blocks a trim when the other piece keeps that point;
+    `_us_bend_outer` skips near-meeting ends (within 0.2 m), hairpin spikes (ends within 0.5 m whose offset
+    lines cross >2 m ahead), and a second bend corner crossing/doubling an already built corner on the
+    same side; `_us_filter_bare_corners` keeps one of two bare roadcorners corners sharing a short side.
+    Fresh live-tag counts (2027-01-01T22:02Z, Overture 2026-11-18.0): Portland city-wide overlaps
+    7 -> 0, Seattle 4 -> 0, Yorba Linda 26 -> 7, Village Center 1 -> 1, Phoenix/Naperville/Modaff 0 -> 0,
+    reported spots 0 everywhere; tests cover each new guard and the Portland/Seattle events. Only our
+    `outer_bends` corners are dropped for >1 m pavement intrusion; base-drawn corners stay (the base's own 1.01/1.42 m
     corner at Village Center Dr remains, "not deeper than the base"), with a base corner's corner gutter
     skipped when its strip would newly exceed 1 m. US medians use the base's rule again (no slab cut), so
     base-drawn median ends are kept. Tests pin base-drawn corners, median runs and straight sidewalk pieces

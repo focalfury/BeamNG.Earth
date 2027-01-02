@@ -18438,6 +18438,12 @@ def _us_corner_side_keys(corners, jcuts, roads):
             P = np.asarray(X, np.float64)[:2] + uu * float(t)
             n = np.array([-uu[1], uu[0]], np.float64)
             cuts.append((fid, side, P, n, half, cut))
+    if cuts:
+        CP = np.array([cu[2] for cu in cuts], np.float64)
+        CN = np.array([cu[3] for cu in cuts], np.float64)
+        CH = np.array([cu[4] for cu in cuts], np.float64)
+        CPp = CP + CN * CH[:, None]
+        CPm = CP - CN * CH[:, None]
     out = []
     for c in corners:
         if c.get("road_sides"):
@@ -18447,15 +18453,16 @@ def _us_corner_side_keys(corners, jcuts, roads):
         arc = np.asarray(c["arc"], np.float64)
         matched = []
         for q in (arc[0, :2], arc[-1, :2]):
-            best = None
-            for k, (fid, side, P, n, half, cut) in enumerate(cuts):
-                d = min(float(dnp.hypot(*(q - (P + n * half)))), float(dnp.hypot(*(q - (P - n * half)))))
-                if best is None or d < best[0]:
-                    best = (d, k)
-            if best is None or best[0] > 0.5:
+            if not cuts:
+                matched.append((None, None))
+                continue
+            d = np.minimum(np.hypot(CPp[:, 0] - q[0], CPp[:, 1] - q[1]),
+                           np.hypot(CPm[:, 0] - q[0], CPm[:, 1] - q[1]))
+            k = int(np.argmin(d))
+            if float(d[k]) > 0.5:
                 matched.append((None, None))
             else:
-                fid, side, P, n, half, cut = cuts[best[1]]
+                fid, side, P, n, half, cut = cuts[k]
                 matched.append(((fid, side), cut))
         sides = (matched[0][0], matched[1][0])
         out.append((c, sides, (matched[0][1], matched[1][1])))
@@ -18587,17 +18594,56 @@ def _us_seg_hits_polyline(a, b, xy):
     return False
 
 
+class _UsStreetLines:
+    """Centre lines of every paved street for the US checks, with their bounding boxes in one array so a query
+    rejects the far ones in one numpy call. Iterates like the legacy list of (fid, xy, box) entries."""
+    __slots__ = ("items", "p", "bb")
+
+    def __init__(self, items):
+        self.items = items
+        self.p = [it[1] for it in items]
+        self.bb = np.array([it[2] for it in items], np.float64) if items else np.zeros((0, 4), np.float64)
+
+    def __bool__(self):
+        return bool(self.items)
+
+    def __len__(self):
+        return len(self.items)
+
+    def __iter__(self):
+        return iter(self.items)
+
+
+def _us_line_xy_bbox(item):
+    """(xy array, (x0, y0, x1, y1) box) of a street-line entry: precomputed 3-tuple (fid, xy, box) or legacy
+    (fid, xy/polyline)."""
+    if len(item) == 3:
+        return item[1], item[2]
+    p = np.asarray(item[1], np.float64)[:, :2]
+    if len(p) < 2:
+        return p, None
+    return p, (float(p[:, 0].min()), float(p[:, 1].min()), float(p[:, 0].max()), float(p[:, 1].max()))
+
+
 def _us_seg_crosses_any(a, b, road_lines):
     ax, ay = float(a[0]), float(a[1])
     bx, by = float(b[0]), float(b[1])
     x0, x1 = (ax, bx) if ax <= bx else (bx, ax)
     y0, y1 = (ay, by) if ay <= by else (by, ay)
-    for _fid, xy in road_lines:
-        p = np.asarray(xy, np.float64)
+    if isinstance(road_lines, _UsStreetLines):
+        bb = road_lines.bb
+        if len(bb):
+            for k in np.flatnonzero((x1 >= bb[:, 0]) & (bb[:, 2] >= x0) &
+                                    (y1 >= bb[:, 1]) & (bb[:, 3] >= y0)):
+                p = road_lines.p[k]
+                if len(p) >= 2 and _us_seg_hits_polyline(a, b, p):
+                    return True
+        return False
+    for item in road_lines:
+        p, bb = _us_line_xy_bbox(item)
         if len(p) < 2:
             continue
-        px0, py0 = float(p[:, 0].min()), float(p[:, 1].min())
-        px1, py1 = float(p[:, 0].max()), float(p[:, 1].max())
+        px0, py0, px1, py1 = bb
         if x1 < px0 or px1 < x0 or y1 < py0 or py1 < y0:
             continue
         if _us_seg_hits_polyline(a, b, p):
@@ -18611,12 +18657,23 @@ def _us_poly_crosses_any(xy, road_lines):
         return False
     ax0, ay0 = float(arr[:, 0].min()), float(arr[:, 1].min())
     ax1, ay1 = float(arr[:, 0].max()), float(arr[:, 1].max())
-    for _fid, rxy in road_lines:
-        p = np.asarray(rxy, np.float64)[:, :2]
+    if isinstance(road_lines, _UsStreetLines):
+        bb = road_lines.bb
+        if len(bb):
+            for k in np.flatnonzero((ax1 >= bb[:, 0]) & (bb[:, 2] >= ax0) &
+                                    (ay1 >= bb[:, 1]) & (bb[:, 3] >= ay0)):
+                p = road_lines.p[k]
+                if len(p) < 2:
+                    continue
+                for j in range(len(arr) - 1):
+                    if _us_seg_hits_polyline(arr[j], arr[j + 1], p):
+                        return True
+        return False
+    for item in road_lines:
+        p, bb = _us_line_xy_bbox(item)
         if len(p) < 2:
             continue
-        px0, py0 = float(p[:, 0].min()), float(p[:, 1].min())
-        px1, py1 = float(p[:, 0].max()), float(p[:, 1].max())
+        px0, py0, px1, py1 = bb
         if ax1 < px0 or px1 < ax0 or ay1 < py0 or py1 < ay0:
             continue
         for k in range(len(arr) - 1):
@@ -18711,8 +18768,10 @@ def _us_street_lines(roads, seen):
         f, i, sp = seen[fid]
         if sp is None or sp.kind != "paved" or sp.cls in ("service",) or is_driveway(f, i, sp):
             continue
-        out.append((fid, np.asarray(pts, np.float64)[:, :2]))
-    return out
+        xy = np.asarray(pts, np.float64)[:, :2]
+        out.append((fid, xy, (float(xy[:, 0].min()), float(xy[:, 1].min()),
+                              float(xy[:, 0].max()), float(xy[:, 1].max()))))
+    return _UsStreetLines(out)
 
 
 US_PAVE_CLASSES = ("residential", "living_street", "unclassified", "tertiary", "secondary", "primary", "trunk")
@@ -18746,8 +18805,12 @@ def _us_pavement_segments(roads, seen, exclude=(), ws_by_fid=None):
                 segs.append((a, b, hw))
     if not segs:
         return None
-    return (np.array([q[0] for q in segs], np.float64), np.array([q[1] for q in segs], np.float64),
-            np.array([q[2] for q in segs], np.float64))
+    A = np.array([q[0] for q in segs], np.float64)
+    B = np.array([q[1] for q in segs], np.float64)
+    HW = np.array([q[2] for q in segs], np.float64)
+    # (per-segment bounding boxes grown by the half width: a point can only lie in the strip within this box)
+    return (A, B, HW, np.minimum(A[:, 0], B[:, 0]) - HW, np.maximum(A[:, 0], B[:, 0]) + HW,
+            np.minimum(A[:, 1], B[:, 1]) - HW, np.maximum(A[:, 1], B[:, 1]) + HW)
 
 
 def _us_pavement_max_depth(xy, pav):
@@ -18757,7 +18820,7 @@ def _us_pavement_max_depth(xy, pav):
     p = np.asarray(xy, np.float64)[:, :2]
     if len(p) == 0:
         return -1e9
-    A, B, HW = pav
+    A, B, HW = pav[:3]
     d = B - A
     L2 = np.maximum(np.sum(d * d, axis=1), 1e-18)
     best = -1e9
@@ -18782,7 +18845,7 @@ def _us_polyline_max_depth(xy, pav):
         return -1e9
     if len(p) == 1:
         return _us_pavement_max_depth(p, pav)
-    A, B, HW = pav
+    A, B, HW = pav[:3]
     d = B - A
     L2 = np.maximum(np.sum(d * d, axis=1), 1e-18)
     rootL = np.sqrt(L2)
@@ -18820,12 +18883,87 @@ def _us_polyline_max_depth(xy, pav):
     return best
 
 
+def _us_polyline_exceeds(xy, pav, limit=US_PAVE_INTRUSION_M):
+    """True when any point of polyline xy lies more than limit m inside a paved street carriageway (exact along each
+    straight segment). Same test as _us_polyline_max_depth(xy, pav) > limit, but only the carriageway segments whose
+    grown bounding box meets the polyline's box are measured, all polyline segments in one array pass, and it
+    returns as soon as one exceeds the limit."""
+    if pav is None:
+        return False
+    p = np.asarray(xy, np.float64)[:, :2]
+    if len(p) == 0:
+        return False
+    A, B, HW, SX0, SX1, SY0, SY1 = pav
+    k = ((SX1 >= float(p[:, 0].min())) & (SX0 <= float(p[:, 0].max())) &
+         (SY1 >= float(p[:, 1].min())) & (SY0 <= float(p[:, 1].max())))
+    if not bool(k.any()):
+        return False
+    if bool(k.all()):
+        A2, B2, HW2 = A, B, HW
+    else:
+        A2, B2, HW2 = A[k], B[k], HW[k]
+    d = B2 - A2
+    L2 = np.maximum(np.sum(d * d, axis=1), 1e-18)
+    rootL = np.sqrt(L2)
+
+    def point_exceeds(Q):
+        traw = np.sum((Q[:, None, :] - A2[None, :, :]) * d[None, :, :], axis=2) / L2[None, :]
+        t = np.clip(traw, 0.0, 1.0)
+        P = A2[None, :, :] + t[:, :, None] * d[None, :, :]
+        dist = np.hypot(P[:, :, 0] - Q[:, None, 0], P[:, :, 1] - Q[:, None, 1])
+        dep = np.where((traw >= -1e-6) & (traw <= 1.0 + 1e-6), HW2[None, :] - dist, -1e9)
+        return bool(float(np.max(dep)) > limit)
+
+    if len(p) == 1:
+        return point_exceeds(p)
+    E = p[1:] - p[:-1]
+    zero = (np.abs(E[:, 0]) + np.abs(E[:, 1])) <= 1e-12
+    if bool(zero.any()):
+        for idx in np.flatnonzero(zero):
+            if point_exceeds(p[idx:idx + 1]):
+                return True
+    nz = ~zero
+    if not bool(nz.any()):
+        return False
+    P0 = p[:-1][nz]
+    E = E[nz]
+    S = len(P0)
+    M = len(A2)
+    rel = P0[:, None, :] - A2[None, :, :]
+    s0 = (rel[:, :, 0] * d[None, :, 0] + rel[:, :, 1] * d[None, :, 1]) / L2[None, :]
+    sd = (E[:, None, 0] * d[None, :, 0] + E[:, None, 1] * d[None, :, 1]) / L2[None, :]
+    lo = np.zeros((S, M), np.float64)
+    hi = np.ones((S, M), np.float64)
+    pos = sd > 1e-12
+    neg = sd < -1e-12
+    zsd = ~(pos | neg)
+    sdp = np.where(pos, sd, 1.0)
+    sdn = np.where(neg, sd, -1.0)
+    lo = np.where(pos, np.maximum(lo, -s0 / sdp), lo)
+    hi = np.where(pos, np.minimum(hi, (1.0 - s0) / sdp), hi)
+    lo = np.where(neg, np.maximum(lo, (1.0 - s0) / sdn), lo)
+    hi = np.where(neg, np.minimum(hi, -s0 / sdn), hi)
+    okz = (s0 >= -1e-9) & (s0 <= 1.0 + 1e-9)
+    valid = (np.where(zsd, okz, True)) & (lo <= hi + 1e-12) & (hi >= -1e-12) & (lo <= 1.0 + 1e-12)
+    lo = np.clip(lo, 0.0, 1.0)
+    hi = np.clip(hi, 0.0, 1.0)
+    c0 = (rel[:, :, 0] * d[None, :, 1] - rel[:, :, 1] * d[None, :, 0]) / rootL[None, :]
+    cd = (E[:, None, 0] * d[None, :, 1] - E[:, None, 1] * d[None, :, 0]) / rootL[None, :]
+    dep = np.where(valid, HW2[None, :] - np.abs(c0 + lo * cd), -1e9)
+    dep = np.maximum(dep, np.where(valid, HW2[None, :] - np.abs(c0 + hi * cd), -1e9))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tr = -c0 / cd
+    inroot = valid & (np.abs(cd) > 1e-12) & (tr >= lo - 1e-12) & (tr <= hi + 1e-12)
+    dep = np.maximum(dep, np.where(inroot, HW2[None, :], -1e9))
+    return bool(float(np.max(dep)) > limit)
+
+
 def _us_polyline_intrudes(xy, pav, limit=US_PAVE_INTRUSION_M):
     """True when any point of polyline xy lies more than limit m inside a paved street carriageway (exact along each
     straight segment)."""
     if pav is None:
         return False
-    return _us_polyline_max_depth(xy, pav) > limit
+    return _us_polyline_exceeds(xy, pav, limit)
 
 
 def _us_corner_intrudes(corner, pav, limit=US_PAVE_INTRUSION_M):
@@ -18965,8 +19103,19 @@ def _us_smooth_corner_outer(corner):
     w0 = float(np.hypot(*(np.asarray(out[0], np.float64)[:2] - arc[-1, :2])))
     w1 = float(np.hypot(*(np.asarray(out[2], np.float64)[:2] - arc[0, :2])))
     wm = 0.5 * (w0 + w1)
-    out[1] = [float(pm[0] + nm[0] * wm), float(pm[1] + nm[1] * wm),
-              out[1][2] if len(out[1]) >= 3 else float(arc[len(arc) // 2, 2])]
+    m1 = [float(pm[0] + nm[0] * wm), float(pm[1] + nm[1] * wm),
+          out[1][2] if len(out[1]) >= 3 else float(arc[len(arc) // 2, 2])]
+    # (when the taper is wide at one end only, the offset middle can fall past an outer end and fold the back
+    # edge back over the run's slab edge: keep the middle on the chord between the two outer ends then)
+    p0 = np.asarray(out[0], np.float64)[:2]
+    p2 = np.asarray(out[2], np.float64)[:2]
+    ch = p2 - p0
+    ch2 = float(ch[0] * ch[0] + ch[1] * ch[1])
+    if ch2 > 1e-12:
+        t = float((np.asarray(m1[:2], np.float64) - p0) @ ch) / ch2
+        if t < 0.0 or t > 1.0:
+            m1 = [float(0.5 * (p0[0] + p2[0])), float(0.5 * (p0[1] + p2[1])), m1[2]]
+    out[1] = m1
     corner["outer"] = out
     return corner
 
@@ -19057,7 +19206,8 @@ def _us_bend_outer(roads, seen, us_states, us_town, corners, extra_corners=(), p
         # urban/landcover boundary, service roads excluded as driveways are): a branch opening on a side stops the
         # through curb there instead of letting the outer join carry it across the side street
         branches = []
-        for bfid, bxy in street_lines:
+        for _sl in street_lines:
+            bfid, bxy = _sl[0], _sl[1]
             for bidx, bprev in ((0, 1), (len(bxy) - 1, len(bxy) - 2)):
                 if float(np.hypot(*(bxy[bidx] - node))) <= tol:
                     bv = bxy[bprev] - bxy[bidx]
@@ -19179,8 +19329,12 @@ def _us_bend_outer(roads, seen, us_states, us_town, corners, extra_corners=(), p
             O = _us_line_x(eA, dA, eB, dB)
             if O is None or float(np.hypot(*(O - O_m))) > max(1.5, 0.5 * abs(A['w'] - B['w']) + 0.75):
                 O = O_m                    # (the back edge is the arc's mitre offset; a far line crossing is a spike)
-            if sep < 0.05 and float(np.hypot(*(M - midQ))) < 0.05:
-                corner = None                   # (the two sides meet at one cross-section point: no filler corner)
+            mdist = float(np.hypot(*(M - midQ)))
+            if sep < 0.2 and mdist < 0.5:
+                corner = None                   # (the two sides already meet within a kerb width: no filler corner)
+            elif sep < 0.5 and mdist > 2.0:
+                corner = None                   # (the ends nearly meet but their offset lines cross far ahead: a hairpin
+                                                # spike, not a corner; leave the ends as on the base)
             else:
                 arc = np.array([[Q_A[0], Q_A[1], A['z']],
                                 [M[0], M[1], zm],
@@ -19198,6 +19352,22 @@ def _us_bend_outer(roads, seen, us_states, us_town, corners, extra_corners=(), p
                     continue                # (no curb, sidewalk or gutter edge across a street centre line)
                 if _us_corner_intrudes(corner, pav):
                     continue                # (never put a curb, gutter or sidewalk edge >1 m inside a street's pavement)
+                overlap = False
+                new_sides = {(A['fid'], A['side']), (B['fid'], B['side'])}
+                for prev in out:
+                    pc = prev.get('corner')
+                    if pc is None or not (set(prev['sides']) & new_sides):
+                        continue
+                    for key in ('arc', 'outer'):
+                        pa = np.asarray(pc[key], np.float64)[:, :2]
+                        pb = np.asarray(corner[key], np.float64)[:, :2]
+                        if _us_edge_crossing(pa, pb) is not None or _us_edge_double(pa, pb) is not None:
+                            overlap = True
+                            break
+                    if overlap:
+                        break
+                if overlap:
+                    continue            # (two bend corners on a short side would cross/double each other: leave as base)
             if corner is None and (_us_seg_crosses_any(Q_A, Q_B, street_lines) or
                                    _us_gutter_crosses_streets(np.array([Q_A, Q_B]), street_lines) or
                                    _us_corner_intrudes({'arc': np.array([Q_A, Q_B]), 'outer': [],
@@ -19237,6 +19407,25 @@ def _us_proj_station(p, cum, q):
     return cum[k] + t[k] * (cum[k + 1] - cum[k]), float(dist[k])
 
 
+def _us_proj_stations(p, cum, Q):
+    """Batch of _us_proj_station for many query points Q (k,2): (stations, distances), same per-point result."""
+    p = np.asarray(p, np.float64)[:, :2]
+    Q = np.asarray(Q, np.float64)[:, :2]
+    if len(p) < 2:
+        d = Q - p[0]
+        return np.zeros(len(Q), np.float64), np.hypot(d[:, 0], d[:, 1])
+    d = p[1:] - p[:-1]
+    L2 = np.maximum(np.sum(d * d, axis=1), 1e-18)
+    D = Q[:, None, :] - p[None, :-1, :]
+    t = np.clip(np.sum(D * d[None, :, :], axis=2) / L2[None, :], 0.0, 1.0)
+    P = p[None, :-1, :] + t[:, :, None] * d[None, :, :]
+    dist = np.hypot(P[:, :, 0] - Q[:, None, 0], P[:, :, 1] - Q[:, None, 1])
+    k = np.argmin(dist, axis=1)
+    rows = np.arange(len(Q))
+    tk = t[rows, k]
+    return cum[k] + tk * (cum[k + 1] - cum[k]), dist[rows, k]
+
+
 def _us_edge_crossing(a, b):
     """(point, station_a, station_b) of the first proper crossing of two 2D polylines (shared ends ignored)."""
     a = np.asarray(a, np.float64)[:, :2]
@@ -19265,7 +19454,7 @@ def _us_edge_crossing(a, b):
     return None
 
 
-def _us_edge_double(a, b, tol=0.35, min_run=2.0, step=0.25):
+def _us_edge_double(a, b, tol=0.35, min_run=2.0, step=0.25, ca=None, cb=None):
     """Stations (s_a0, s_a1, s_b0, s_b1) of the longest stretch where two edges run within tol over >= min_run."""
     a = np.asarray(a, np.float64)[:, :2]
     b = np.asarray(b, np.float64)[:, :2]
@@ -19277,45 +19466,43 @@ def _us_edge_double(a, b, tol=0.35, min_run=2.0, step=0.25):
              float(a[:, 1].min()) - float(b[:, 1].max()))
     if dx > tol or dy > tol:
         return None
-    ca, cb = _us_arclens(a), _us_arclens(b)
+    ca = _us_arclens(a) if ca is None else np.asarray(ca, np.float64)
+    cb = _us_arclens(b) if cb is None else np.asarray(cb, np.float64)
     if ca[-1] <= 1e-6 or cb[-1] <= 1e-6:
         return None
-    # densify a with stations
-    S, Q = [], []
-    for i in range(len(a) - 1):
-        L = ca[i + 1] - ca[i]
-        if L < 1e-9:
-            continue
-        n = max(1, int(math.ceil(L / step)))
-        for k in range(n):
-            f = k / n
-            S.append(ca[i] + f * L)
-            Q.append(a[i] + f * (a[i + 1] - a[i]))
-    S.append(ca[-1])
-    Q.append(a[-1])
-    S = np.asarray(S, np.float64)
-    Q = np.asarray(Q, np.float64)
-    mat = []
-    for q in Q:
-        sb, ds = _us_proj_station(b, cb, q)
-        mat.append((sb, ds))
-    # longest contiguous run of ds <= tol
+    # densify a with stations (same points as the old per-segment loop, built in numpy)
+    L = np.diff(ca)
+    idx = np.flatnonzero(L >= 1e-9)
+    if len(idx):
+        nn = np.maximum(1, np.ceil(L[idx] / step).astype(np.int64))
+        total = int(nn.sum())
+        ii = np.repeat(idx, nn)
+        starts = np.cumsum(nn) - nn
+        kk = np.arange(total) - np.repeat(starts, nn)
+        f = kk / np.repeat(nn, nn)
+        Li = ca[ii + 1] - ca[ii]
+        S = ca[ii] + f * Li
+        Q = a[ii] + f[:, None] * (a[ii + 1] - a[ii])
+        S = np.append(S, ca[-1])
+        Q = np.vstack([Q, a[-1]])
+    else:
+        S = np.array([ca[-1]], np.float64)
+        Q = np.array([a[-1]], np.float64)
+    sb, ds = _us_proj_stations(b, cb, Q)
+    ok = ds <= tol
     best = None
-    run0 = None
-    for k in range(len(Q) + 1):
-        ok = k < len(Q) and mat[k][1] <= tol
-        if ok and run0 is None:
-            run0 = k
-        if not ok and run0 is not None:
-            k1 = k - 1
-            length = S[k1] - S[run0]
+    if bool(ok.any()):
+        d = np.diff(np.concatenate((np.zeros(1, np.int8), ok.astype(np.int8), np.zeros(1, np.int8))))
+        st = np.flatnonzero(d == 1)
+        en = np.flatnonzero(d == -1) - 1
+        for r0, r1s in zip(st, en):
+            length = float(S[r1s] - S[r0])
             if length >= min_run and (best is None or length > best[0]):
-                best = (length, run0, k1)
-            run0 = None
+                best = (length, int(r0), int(r1s))
     if best is None:
         return None
     _L, k0, k1 = best
-    return S[k0], S[k1], mat[k0][0], mat[k1][0]
+    return S[k0], S[k1], float(sb[k0]), float(sb[k1])
 
 
 def _us_trim_array(pts, s):
@@ -19398,6 +19585,114 @@ def _us_endpoint_gap(a, b):
     return best
 
 
+def _us_near_pairs(endpoint_sets, limit=3.0):
+    """For each piece i, the sorted list of j > i whose endpoint set (k,2) has some endpoint within limit of one of
+    i's endpoints (a spatial grid of limit-sized cells: only 3x3 neighbouring cells can hold them)."""
+    cell = {}
+    for i, eps in enumerate(endpoint_sets):
+        for q in eps:
+            k = (int(math.floor(float(q[0]) / limit)), int(math.floor(float(q[1]) / limit)))
+            cell.setdefault(k, []).append(i)
+    out = []
+    for i, eps in enumerate(endpoint_sets):
+        cand = set()
+        for q in eps:
+            cx, cy = int(math.floor(float(q[0]) / limit)), int(math.floor(float(q[1]) / limit))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for j in cell.get((cx + dx, cy + dy), ()):
+                        if j > i:
+                            cand.add(j)
+        near = []
+        for j in sorted(cand):
+            ok = False
+            for p in eps:
+                for r in endpoint_sets[j]:
+                    if float(np.hypot(*(p - r))) <= limit:
+                        ok = True
+                        break
+                if ok:
+                    break
+            if ok:
+                near.append(j)
+        out.append(near)
+    return out
+
+
+def _us_filter_bare_corners(kerb_corners):
+    """Bare-kerb roadcorners corners (no slabs): keep the first of two corners that share a side and whose arc or
+    back edge would cross or double the other (a short side between two bends gets one corner, not two overlapping
+    ones). Keeping one leaves the other end as on the base; no base-drawn corner is dropped here (roadcorners only
+    makes these bare corners for US bare sides)."""
+    import roadcorners as _rc
+    kept = []
+    out = []
+    for c in kerb_corners:
+        sides_c = {(str(k[0]), int(k[1])) for k in c["road_sides"]}
+        arc_full = np.asarray(c["arc"], np.float64)
+        nor_c = _rc.edge_normals(c)
+        back_full = arc_full.copy()
+        back_full[:, :2] += SEPARATE_KERB_W * nor_c
+        arc_c = arc_full[:, :2]
+        back_c = back_full[::-1, :2]
+        overlap = False
+        for p in kept:
+            if not (sides_c & p[0]):
+                continue
+            for qa, qb in ((p[1], arc_c), (p[2], back_c)):
+                if _us_edge_crossing(qa, qb) is not None or _us_edge_double(qa, qb) is not None:
+                    overlap = True
+                    break
+            if overlap:
+                break
+        if overlap:
+            continue
+        kept.append((sides_c, arc_c, back_c))
+        out.append(c)
+    return out
+
+
+def _us_seat_corner_outer_ends(walks, runs):
+    """Put a US corner's outer (slab back) end on the exact back-edge end of its adjacent run when they already
+    meet within 5 cm: a bare kerb corner (roadcorners) and the run next to it can differ by a fraction of a
+    millimetre at the shared end, which made the two edges cross just inside the join."""
+    runs_by = {}
+    for rn in runs:
+        if rn.get("mapped") or rn.get("median") or len(rn.get("pts", ())) < 2:
+            continue
+        try:
+            curb, out = _us_run_edges_raw(rn["pts"], rn["side"], rn["w"])
+        except Exception:
+            continue
+        back = curb + out * float(rn["w"])
+        runs_by.setdefault((str(rn.get("fid")), int(rn["side"])), []).append((curb[0], curb[-1], back[0], back[-1]))
+    for wk in walks:
+        c = wk.get("corner")
+        if c is None:
+            continue
+        rs = c.get("road_sides")
+        outer = c.get("outer")
+        if not rs or outer is None or len(outer) < 2:
+            continue
+        arr = [list(map(float, q)) for q in outer]
+        changed = False
+        for end_idx, key in ((0, rs[1]), (-1, rs[0])):
+            k = (str(key[0]), int(key[1]))
+            q = np.asarray(arr[end_idx][:2], np.float64)
+            best = None
+            for _c0, _c1, b0, b1 in runs_by.get(k, ()):
+                for bp in (b0, b1):
+                    d = float(np.hypot(*(q - bp)))
+                    if best is None or d < best[0]:
+                        best = (d, bp)
+            if best is not None and best[0] <= 0.05:
+                arr[end_idx][0] = float(best[1][0])
+                arr[end_idx][1] = float(best[1][1])
+                changed = True
+        if changed:
+            c["outer"] = arr
+
+
 def _us_cleanup_runs(runs, us_town, corners=()):
     """US town curb/sidewalk runs: trim crossing or parallel-double (<=0.35 m over >=2 m) ends to one shared
     point; a clean join is kept, otherwise the pieces stop before overlapping (base-like)."""
@@ -19428,10 +19723,16 @@ def _us_cleanup_runs(runs, us_town, corners=()):
                          "back": curb + out * float(rn["w"]), "cumc": _us_arclens(curb),
                          "cumb": _us_arclens(curb + out * float(rn["w"]))})
         changed = False
+        near = _us_near_pairs([np.array([A["curb"][0], A["curb"][-1], A["back"][0], A["back"][-1]], np.float64)
+                               for A in info], 3.0)
         for i in range(len(info)):
             A = info[i]
-            for j in range(i + 1, len(info)):
+            if len(A["rn"].get("pts", ())) < 2:
+                continue
+            for j in near[i]:
                 B = info[j]
+                if len(B["rn"].get("pts", ())) < 2:
+                    continue
                 if _us_endpoint_gap(A["curb"], B["curb"]) > 3.0 and _us_endpoint_gap(A["back"], B["back"]) > 3.0:
                     continue
                 hit = None
@@ -19442,7 +19743,9 @@ def _us_cleanup_runs(runs, us_town, corners=()):
                         break
                 if hit is None:
                     for ei, (kA, kB) in enumerate((("curb", "curb"), ("back", "back"))):
-                        dbl = _us_edge_double(A[kA], B[kB])
+                        cA = A["cumc"] if ei == 0 else A["cumb"]
+                        cB = B["cumc"] if ei == 0 else B["cumb"]
+                        dbl = _us_edge_double(A[kA], B[kB], ca=cA, cb=cB)
                         if dbl is not None:
                             hit = ("double", ei, dbl)
                             break
@@ -19474,7 +19777,62 @@ def _us_cleanup_runs(runs, us_town, corners=()):
                     b_tail = (sb0 + sb1) / 2.0 >= cumB[-1] / 2.0
                     sA = sa0 if a_tail else sa1
                     sB = min(sb0, sb1) if b_tail else max(sb0, sb1)
-                    if protected(A["rn"], -1 if a_tail else 0) or protected(B["rn"], -1 if b_tail else 0):
+                    totA, totB = cumA[-1], cumB[-1]
+                    if abs(sa1 - sa0) >= 0.85 * min(totA, totB):
+                        # one bare-kerb run is a duplicate of the other over the shorter's whole length: drop the
+                        # shorter duplicate (new bare kerbs only, and only where the longer run keeps every protected
+                        # corner end the shorter one reached)
+                        short = A if totA < totB else B
+                        long_ = B if short is A else A
+                        if short["rn"].get("kerb_only") and long_["rn"].get("kerb_only"):
+                            sc, _so = _us_run_edges_raw(short["rn"]["pts"], short["rn"]["side"], short["rn"]["w"])
+                            lc, _lo = _us_run_edges_raw(long_["rn"]["pts"], long_["rn"]["side"], long_["rn"]["w"])
+
+                            def _pdist(pt, poly):
+                                a = poly[:-1]
+                                b = poly[1:]
+                                d = b - a
+                                L2 = np.maximum(np.sum(d * d, axis=1), 1e-18)
+                                t = np.clip(np.sum((pt[None, :] - a) * d, axis=1) / L2, 0.0, 1.0)
+                                P = a + t[:, None] * d
+                                return float(np.min(np.hypot(P[:, 0] - pt[0], P[:, 1] - pt[1])))
+
+                            okp = True
+                            for end_i in (0, -1):
+                                if protected(short["rn"], end_i):
+                                    q = sc[0] if end_i == 0 else sc[-1]
+                                    if _pdist(q, lc) > 0.06:
+                                        okp = False
+                                        break
+                            if okp:
+                                short["rn"]["pts"] = np.zeros((0, 3), np.float64)
+                                changed = True
+                                break
+                    remA = None if (sA <= 0.06 or sA >= totA - 0.06) else (0 if sA <= totA / 2.0 else -1)
+                    remB = None if (sB <= 0.06 or sB >= totB - 0.06) else (0 if sB <= totB / 2.0 else -1)
+
+                    def _kept_curb(rn, s, total):
+                        cp, _o = _us_run_edges_raw(rn["pts"], rn["side"], rn["w"])
+                        if total <= 1e-9:
+                            return []
+                        if s <= 0.06 or s >= total - 0.06:
+                            return [cp[0], cp[-1]]
+                        return [cp[-1]] if s <= total / 2.0 else [cp[0]]
+
+                    def _covered(own, rem_end, other, s_other, total_other):
+                        own_c, _oo = _us_run_edges_raw(own["pts"], own["side"], own["w"])
+                        q = own_c[0] if rem_end == 0 else own_c[-1]
+                        return any(float(np.hypot(*(q - kp))) <= 0.06
+                                   for kp in _kept_curb(other, s_other, total_other))
+
+                    blocked = False
+                    if remA is not None and protected(A["rn"], remA) and \
+                            not _covered(A["rn"], remA, B["rn"], sB, totB):
+                        blocked = True
+                    if not blocked and remB is not None and protected(B["rn"], remB) and \
+                            not _covered(B["rn"], remB, A["rn"], sA, totA):
+                        blocked = True
+                    if blocked:
                         continue
                     oldA = np.array(A["rn"]["pts"], np.float64, copy=True)
                     oldB = np.array(B["rn"]["pts"], np.float64, copy=True)
@@ -19506,9 +19864,10 @@ def _us_cleanup_gutters(chunks):
         for ch in items:
             arr = np.asarray(ch["n"], np.float64)[:, :2]
             info.append({"ch": ch, "a": arr, "cum": _us_arclens(arr)})
+        near = _us_near_pairs([np.array([A["a"][0], A["a"][-1]], np.float64) for A in info], 3.0)
         for i in range(len(info)):
             A = info[i]
-            for j in range(i + 1, len(info)):
+            for j in near[i]:
                 B = info[j]
                 if _us_endpoint_gap(A["a"], B["a"]) > 3.0:
                     continue
@@ -19530,7 +19889,23 @@ def _us_cleanup_gutters(chunks):
                         B["ch"]["n"] = [[round(float(v), 3) for v in q] for q in tb]
                         changed = True
                         break
-                dbl = _us_edge_double(A["a"], B["a"])
+                    # (too short to trim: a tiny piece crossing at its shared end only needs both ends on one point)
+                    snapped = False
+                    for ch in (A["ch"], B["ch"]):
+                        arr = np.asarray(ch["n"], np.float64)
+                        d0 = float(np.hypot(*(arr[0, :2] - X)))
+                        d1 = float(np.hypot(*(arr[-1, :2] - X)))
+                        if min(d0, d1) <= 0.1:
+                            arr[0 if d0 <= d1 else -1, :2] = X
+                            ch["n"] = [[round(float(v), 3) for v in q] for q in arr]
+                            snapped = True
+                        else:
+                            snapped = False
+                            break
+                    if snapped:
+                        changed = True
+                        break
+                dbl = _us_edge_double(A["a"], B["a"], ca=A["cum"], cb=B["cum"])
                 if dbl is not None:
                     sa0, sa1, sb0, sb1 = dbl
                     lenA = A["cum"][-1]
@@ -19700,6 +20075,7 @@ def _us_snap_corners(corners, runs, road_lines=(), pavement=None):
         if rn.get("mapped") or rn.get("median") or len(rn.get("pts", ())) < 2:
             continue
         runs_by.setdefault((rn["fid"], rn["side"]), []).append(rn)
+    geom_cache = {}
     for c in corners:
         rs = c.get("road_sides")
         if not rs:
@@ -19713,7 +20089,11 @@ def _us_snap_corners(corners, runs, road_lines=(), pavement=None):
         for i, key in zip((0, -1), rs):
             best = None
             for rn in runs_by.get((key[0], key[1]), ()):
-                curb, out = _s.run_geometry(np.asarray(rn["pts"], np.float64), rn["side"], rn["w"])
+                geom = geom_cache.get(id(rn))
+                if geom is None:
+                    geom = _s.run_geometry(np.asarray(rn["pts"], np.float64), rn["side"], rn["w"])
+                    geom_cache[id(rn)] = geom
+                curb, out = geom
                 for end_i, flag_i in ((0, 0), (-1, 1)):
                     q = curb[end_i, :2]
                     d = float(np.hypot(*(q - arc[i, :2])))
@@ -19725,10 +20105,10 @@ def _us_snap_corners(corners, runs, road_lines=(), pavement=None):
                         continue                    # (never pull an arc end across a street centre line)
                     if pavement is not None:
                         probe = np.array([q, q + out[end_i] * float(rn["w"])], np.float64)
-                        if _us_polyline_max_depth(probe, pavement) > US_PAVE_INTRUSION_M:
+                        if _us_polyline_intrudes(probe, pavement):
                             continue                # (never pull a curb or slab edge deep into a carriageway)
                         probe_g = np.array([q, q - out[end_i] * GUTTER["w"]], np.float64)
-                        if _us_polyline_max_depth(probe_g, pavement) > US_PAVE_INTRUSION_M:
+                        if _us_polyline_intrudes(probe_g, pavement):
                             continue                # (nor a gutter edge)
                     if best is None or d < best[0]:
                         best = (d, q, out[end_i], float(rn["w"]))
@@ -19805,7 +20185,24 @@ def _us_tie_corner_gutters(chunks, us_gutter_corners, gutter_keys, added, us_str
     (base-like) geometry. Returns one audit record per corner
     end: status 'tied', 'refused' (all in-range candidates rejected by the guard), 'none' (no in-range candidate)
     and 'close' (already within 5 mm)."""
+    curb_items = []
+    for xy in curbs:
+        xy = np.asarray(xy, np.float64)
+        if len(xy) >= 2:
+            curb_items.append((xy, (float(xy[:, 0].min()), float(xy[:, 1].min()),
+                                    float(xy[:, 0].max()), float(xy[:, 1].max()))))
     audit = []
+    all_gutters = []
+    by_key = {}
+    for ch in chunks:
+        if ch.get("m") != GUTTER["m"] or id(ch) in added:
+            continue
+        npts = np.asarray(ch["n"], np.float64)
+        if len(npts) < 2:
+            continue
+        item = (ch, npts)
+        all_gutters.append(item)
+        by_key.setdefault(gutter_keys.get(id(ch)), []).append(item)
     for c in us_gutter_corners:
         arc = np.asarray(c["arc"], np.float64)
         inward = np.asarray(c["inward"], np.float64)
@@ -19820,14 +20217,7 @@ def _us_tie_corner_gutters(chunks, us_gutter_corners, gutter_keys, added, us_str
                 want = (str(k_[0]), int(k_[1]))
             best = None
             refused = []
-            for ch in chunks:
-                if ch.get("m") != GUTTER["m"] or id(ch) in added:
-                    continue
-                if want is not None and gutter_keys.get(id(ch)) != want:
-                    continue
-                npts = np.asarray(ch["n"], np.float64)
-                if len(npts) < 2:
-                    continue
+            for ch, npts in (by_key.get(want, ()) if want is not None else all_gutters):
                 for end_i in (0, -1):
                     if (id(ch), end_i) in touched:
                         continue
@@ -19839,7 +20229,11 @@ def _us_tie_corner_gutters(chunks, us_gutter_corners, gutter_keys, added, us_str
                         if _us_seg_crosses_any(q, target, us_street_lines) or \
                                 _us_gutter_crosses_streets(seg[:, :2], us_street_lines) or \
                                 _us_gutter_strip_intrudes(seg, us_pavement) or \
-                                any(_us_seg_hits_polyline(q, target, xy) for xy in curbs if len(xy) >= 2):
+                                any(_us_seg_hits_polyline(q, target, xy) for xy, bb in curb_items
+                                    if not (min(float(q[0]), float(target[0])) - 1e-9 > bb[2] or
+                                            max(float(q[0]), float(target[0])) + 1e-9 < bb[0] or
+                                            min(float(q[1]), float(target[1])) - 1e-9 > bb[3] or
+                                            max(float(q[1]), float(target[1])) + 1e-9 < bb[1])):
                             refused.append({'chunk': id(ch), 'end': int(end_i), 'd': round(d, 4),
                                             'q': [round(float(q[0]), 4), round(float(q[1]), 4)]})
                             continue        # (refuse a tie across a street, curb/back edge or into pavement)
@@ -20516,6 +20910,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     # a bare kerb ends at the arc of each rounded corner of its road (it ran on across the corner's asphalt), and goes
     # round it where the other road's side has one too; kerb_ends: where it stops with nothing to join
     kerb_cuts, kerb_tangents, kerb_ends = {}, {}, {}
+    if line_country == "US" and us_states and len(kerb_corners) > 1:
+        kerb_corners[:] = _us_filter_bare_corners(kerb_corners)
     for c in kerb_corners:
         sides = c["road_sides"]
         arc = np.asarray(c["arc"], np.float64)
@@ -20828,9 +21224,13 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                   or rampmerges.continuation(a, spec_of[a], b, spec_of[b], paint_joins))))
     if walks is not None:
         if line_country == "US" and us_snap_corners:
-            _us_snap_corners(us_snap_corners, runs_near,
-                             [(str(fid), np.asarray(pts, np.float64)[:, :2]) for fid, _sp, pts, _l in roads
-                              if len(pts) >= 2], pavement=us_pavement)
+            snap_lines = []
+            for fid, _sp, pts, _l in roads:
+                if len(pts) >= 2:
+                    xy = np.asarray(pts, np.float64)[:, :2]
+                    snap_lines.append((str(fid), xy, (float(xy[:, 0].min()), float(xy[:, 1].min()),
+                                                       float(xy[:, 0].max()), float(xy[:, 1].max()))))
+            _us_snap_corners(us_snap_corners, runs_near, _UsStreetLines(snap_lines), pavement=us_pavement)
         if line_country == "US" and us_pavement is not None:
             bad_ids = {id(b["corner"]) for b in outer_bends
                        if b.get("corner") is not None and _us_corner_intrudes(b["corner"], us_pavement)}
@@ -20855,6 +21255,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 us_gutter_corners[:] = keep_gutters
         if line_country == "US" and us_states:
             _us_cleanup_runs(runs_near, us_town, [w["corner"] for w in walks if "corner" in w])
+            _us_seat_corner_outer_ends(walks, runs_near)
         runs_near = join_walk_ends(runs_near, list(walk_cuts) + rail_cuts + circle_cuts  # (a cut's gap stays open: a driveway, a railway)
                                    + [(mapped[:, :2], 2.9) for _, mapped, _ in mapped_walks],
                                    *((tr, ring_m) if roads else ()))
